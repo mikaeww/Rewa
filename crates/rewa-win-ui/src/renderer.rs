@@ -204,6 +204,9 @@ const RADIUS_SMALL: f32 = 8.0;
 const RADIUS_LARGE: f32 = 12.0;
 /// The rail never widens: icons only, the ghost on top.
 const SIDEBAR_WIDTH: f32 = 72.0;
+/// Rewa's own title bar above the shell; the window buttons sit centred in it.
+pub const TITLE_BAR_HEIGHT: f32 = 36.0;
+const TITLE_BUTTON_WIDTH: f32 = 46.0;
 const CONTENT_PADDING: f32 = 28.0;
 /// Frame visible around the stage card on its three free sides.
 const STAGE_INSET: f32 = 8.0;
@@ -272,6 +275,9 @@ enum Glyph {
     ChevronRight,
     Fullscreen,
     Close,
+    Minimize,
+    Maximize,
+    Restore,
     Sidebar,
     Check,
     Record,
@@ -551,6 +557,10 @@ pub struct Renderer {
     hover_started: Instant,
     toggle_motions: HashMap<&'static str, crate::motion::Motion>,
     volume_motion: Option<crate::motion::Motion>,
+    /// Height of the title bar above the shell this frame; zero in fullscreen.
+    title_bar: f32,
+    /// Whether the window is maximized, which turns the maximize button into restore.
+    maximized: bool,
     /// The rail being dragged; it keeps its lit look and the level its slider while the pointer strays off.
     held: Option<Action>,
 }
@@ -732,6 +742,8 @@ impl Renderer {
             hover_started: Instant::now(),
             toggle_motions: HashMap::new(),
             volume_motion: None,
+            title_bar: 0.0,
+            maximized: false,
             held: None,
         })
     }
@@ -832,6 +844,22 @@ impl Renderer {
         self.held = held;
     }
 
+    pub fn set_maximized(&mut self, maximized: bool) {
+        self.maximized = maximized;
+    }
+
+    /// The transform the shell is drawn under: pushed down by the title bar.
+    fn shell_transform(&self, shift: f32) -> Matrix3x2 {
+        Matrix3x2 {
+            M11: 1.0,
+            M12: 0.0,
+            M21: 0.0,
+            M22: 1.0,
+            M31: shift,
+            M32: self.title_bar,
+        }
+    }
+
     pub fn is_animating(&self) -> bool {
         self.navigation_was_moving || (self.hovered.is_some() && self.hover_progress < 1.0)
     }
@@ -892,7 +920,16 @@ impl Renderer {
             target.BeginDraw();
             target.Clear(Some(&color(self.palette.canvas)));
         }
-        let drawn = self.render_frame(model, width, height, fullscreen);
+        // the title bar is Rewa's own; the shell below it keeps its coordinates and
+        // the window hands pointer positions over with the bar already subtracted
+        self.title_bar = if fullscreen { 0.0 } else { TITLE_BAR_HEIGHT };
+        let drawn = self.render_title_bar(width as f32).and_then(|()| {
+            unsafe { target.SetTransform(&self.shell_transform(0.0)) };
+            let shell_height = (height as f32 - self.title_bar).max(1.0) as u32;
+            let drawn = self.render_frame(model, width, shell_height, fullscreen);
+            unsafe { target.SetTransform(&Matrix3x2::identity()) };
+            drawn
+        });
         let ended = unsafe { target.EndDraw(None, None) }.map_err(|error| error.to_string());
         let outcome = drawn.and(ended);
         if outcome.is_err() {
@@ -1486,6 +1523,62 @@ impl Renderer {
         Ok(())
     }
 
+    /// Minimize, maximize and close, centred in a bar the colour of the rail; their
+    /// hit regions carry negative tops because the shell below starts at zero.
+    fn render_title_bar(&mut self, width: f32) -> Result<(), String> {
+        if self.title_bar <= 0.0 {
+            return Ok(());
+        }
+        self.fill(
+            rect(0.0, 0.0, width, self.title_bar),
+            self.palette.rail,
+            0.0,
+        )?;
+        let buttons = [
+            (Glyph::Minimize, Action::MinimizeWindow),
+            (
+                if self.maximized {
+                    Glyph::Restore
+                } else {
+                    Glyph::Maximize
+                },
+                Action::ToggleMaximizeWindow,
+            ),
+            (Glyph::Close, Action::CloseWindow),
+        ];
+        for (slot, (glyph, action)) in buttons.iter().enumerate() {
+            let right = width - TITLE_BUTTON_WIDTH * (2 - slot) as f32;
+            let area = rect(right - TITLE_BUTTON_WIDTH, 0.0, right, self.title_bar);
+            let hovered = self.is_hovered(action);
+            let mut ink = self.palette.secondary;
+            if hovered && *action == Action::CloseWindow {
+                // the one place Windows itself goes red
+                self.fill(area, 0xc42b1c, 0.0)?;
+                ink = 0xffffff;
+            } else if hovered {
+                self.tint(area, 0.08, 0.0)?;
+                ink = self.palette.primary;
+            }
+            let center_x = (area.left + area.right) / 2.0;
+            let center_y = self.title_bar / 2.0;
+            self.glyph(
+                *glyph,
+                rect(
+                    center_x - 10.0,
+                    center_y - 10.0,
+                    center_x + 10.0,
+                    center_y + 10.0,
+                ),
+                ink,
+            )?;
+            self.hits.push(HitRegion {
+                rect: rect(area.left, -self.title_bar, area.right, 0.0),
+                action: action.clone(),
+            });
+        }
+        Ok(())
+    }
+
     /// A vertical shade from clear to dark: the ground the controls stand on over video.
     fn shade(&self, area: LogicalRect) -> Result<(), String> {
         let target = self.target.as_ref().expect("render target exists");
@@ -1579,16 +1672,7 @@ impl Renderer {
         };
         self.push_clip(stage)?;
         if let Some(render_target) = &self.target {
-            unsafe {
-                render_target.SetTransform(&Matrix3x2 {
-                    M11: 1.0,
-                    M12: 0.0,
-                    M21: 0.0,
-                    M22: 1.0,
-                    M31: shift,
-                    M32: 0.0,
-                })
-            };
+            unsafe { render_target.SetTransform(&self.shell_transform(shift)) };
         }
         let painted = match model.page {
             Page::Library => self.render_library(model, left, right, top, bottom),
@@ -1598,7 +1682,7 @@ impl Renderer {
             Page::Editor => self.render_editor(model, left, right, height),
         };
         if let Some(render_target) = &self.target {
-            unsafe { render_target.SetTransform(&Matrix3x2::identity()) };
+            unsafe { render_target.SetTransform(&self.shell_transform(0.0)) };
         }
         self.pop_clip();
         painted?;
@@ -5571,6 +5655,25 @@ impl Renderer {
             Glyph::Close => {
                 path(&[(7.8, 7.8), (16.2, 16.2)], false)?;
                 path(&[(16.2, 7.8), (7.8, 16.2)], false)?;
+            }
+            Glyph::Minimize => {
+                path(&[(5.0, 12.0), (19.0, 12.0)], false)?;
+            }
+            Glyph::Maximize => {
+                rounded(5.0, 5.0, 19.0, 19.0, 1.2)?;
+            }
+            Glyph::Restore => {
+                rounded(5.0, 8.4, 15.6, 19.0, 1.2)?;
+                path(
+                    &[
+                        (8.4, 8.4),
+                        (8.4, 5.0),
+                        (19.0, 5.0),
+                        (19.0, 15.6),
+                        (15.6, 15.6),
+                    ],
+                    false,
+                )?;
             }
             Glyph::Sidebar => {
                 rounded(3.4, 5.0, 20.6, 19.0, 2.8)?;

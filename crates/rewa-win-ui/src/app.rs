@@ -10,8 +10,8 @@ use windows::Win32::Foundation::{
     LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
-    DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmFlush,
-    DwmSetWindowAttribute,
+    DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DwmExtendFrameIntoClientArea, DwmFlush, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, ClientToScreen, EndPaint, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO,
@@ -25,8 +25,10 @@ use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
+use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, GetSystemMetricsForDpi,
+    SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT,
@@ -35,16 +37,17 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW,
     DestroyWindow, DispatchMessageW, FindWindowW, GWL_STYLE, GWLP_USERDATA, GetClientRect,
-    GetCursorPos, GetMessageW, GetParent, GetWindowLongPtrW, GetWindowPlacement, HTCLIENT,
-    HWND_TOP, IDC_ARROW, IDC_HAND, IDC_SIZEWE, IsIconic, IsZoomed, LoadCursorW, MINMAXINFO, MSG,
-    PostQuitMessage, RegisterClassW, SIZE_MINIMIZED, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
-    SW_SHOW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW,
+    GetCursorPos, GetMessageW, GetParent, GetWindowLongPtrW, GetWindowPlacement, HTCAPTION,
+    HTCLIENT, HTTOP, HWND_TOP, IDC_ARROW, IDC_HAND, IDC_SIZEWE, IsIconic, IsZoomed, LoadCursorW,
+    MINMAXINFO, MSG, NCCALCSIZE_PARAMS, PostQuitMessage, RegisterClassW, SIZE_MINIMIZED,
+    SM_CXPADDEDBORDER, SM_CYFRAME, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW,
     SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPlacement, SetWindowPos,
     ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOWPLACEMENT, WM_CHAR, WM_DESTROY,
     WM_DPICHANGED, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE, WM_NCHITTEST, WM_PAINT,
-    WM_RBUTTONUP, WM_SETCURSOR, WM_SETREDRAW, WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
-    WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_DISABLED, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST,
+    WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETREDRAW, WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_DISABLED, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
 use windows::core::{PCWSTR, w};
@@ -57,10 +60,10 @@ use crate::model::{
 };
 use crate::player::{PLAYER_EVENT, Player};
 use crate::renderer::{
-    PLAYER_CONTROLS_HEIGHT, Renderer, clips_overflow, controls_layout, controls_picture,
-    editor_player_bounds, editor_timeline_fraction, editor_timeline_rail, folder_column_contains,
-    folder_column_overflow, folder_width_at, player_bounds, settings_audio_gain_rail,
-    settings_gain_percent,
+    PLAYER_CONTROLS_HEIGHT, Renderer, TITLE_BAR_HEIGHT, clips_overflow, controls_layout,
+    controls_picture, editor_player_bounds, editor_timeline_fraction, editor_timeline_rail,
+    folder_column_contains, folder_column_overflow, folder_width_at, player_bounds,
+    settings_audio_gain_rail, settings_gain_percent,
 };
 use rewa_windows::meter::{MicrophoneMeter, MicrophoneProbe};
 
@@ -312,6 +315,19 @@ fn run_initialized() -> Result<(), String> {
     }
     .map_err(|error| error.to_string())?;
     apply_titlebar_theme(window, unsafe { (*state).model.config.appearance.theme });
+    // Rewa draws its own title bar; one DWM pixel at the top keeps Windows 11's
+    // rounded corners and the hairline border
+    let _ = unsafe {
+        DwmExtendFrameIntoClientArea(
+            window,
+            &MARGINS {
+                cxLeftWidth: 0,
+                cxRightWidth: 0,
+                cyTopHeight: 1,
+                cyBottomHeight: 0,
+            },
+        )
+    };
     let controls_overlay = unsafe {
         CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
@@ -402,7 +418,61 @@ unsafe extern "system" fn window_proc(
             }
             LRESULT(0)
         }
-        WM_NCHITTEST => unsafe { DefWindowProcW(window, message, wparam, lparam) },
+        WM_NCCALCSIZE if wparam.0 != 0 => {
+            // keep the resize borders Windows lays out, but take the caption as client
+            // area; a maximized window hangs over the screen edge by the frame width
+            let params = lparam.0 as *mut NCCALCSIZE_PARAMS;
+            let fullscreen = state_mut(window).is_some_and(|state| state.fullscreen.is_some());
+            if params.is_null() || fullscreen {
+                return unsafe { DefWindowProcW(window, message, wparam, lparam) };
+            }
+            let original_top = unsafe { (*params).rgrc[0].top };
+            let result = unsafe { DefWindowProcW(window, message, wparam, lparam) };
+            let padding = if unsafe { IsZoomed(window) }.as_bool() {
+                frame_padding(window)
+            } else {
+                0
+            };
+            unsafe { (*params).rgrc[0].top = original_top + padding };
+            result
+        }
+        WM_NCHITTEST => {
+            let hit = unsafe { DefWindowProcW(window, message, wparam, lparam) };
+            let Some(state) = state_mut(window) else {
+                return hit;
+            };
+            if hit.0 != HTCLIENT as isize || state.fullscreen.is_some() {
+                return hit;
+            }
+            let mut point = POINT {
+                x: i32::from(signed_low_word(lparam.0)),
+                y: i32::from(signed_high_word(lparam.0)),
+            };
+            if !unsafe { ScreenToClient(window, &mut point) }.as_bool() {
+                return hit;
+            }
+            let scale = state.dpi as f32 / 96.0;
+            let maximized = unsafe { IsZoomed(window) }.as_bool();
+            if !maximized && point.y < frame_padding(window) {
+                return LRESULT(HTTOP as isize);
+            }
+            let y = point.y as f32 / scale;
+            if y >= TITLE_BAR_HEIGHT {
+                return hit;
+            }
+            // the buttons are the renderer's; the rest of the bar drags the window
+            let over_button = matches!(
+                state
+                    .renderer
+                    .hit_test(point.x as f32 / scale, y - TITLE_BAR_HEIGHT),
+                Some(Action::MinimizeWindow | Action::ToggleMaximizeWindow | Action::CloseWindow)
+            );
+            if over_button {
+                hit
+            } else {
+                LRESULT(HTCAPTION as isize)
+            }
+        }
         WM_SETCURSOR if low_word(lparam.0) as u32 == HTCLIENT => {
             // the pointer rests out of sight with the controls in fullscreen, as on YouTube
             if state_mut(window)
@@ -496,6 +566,9 @@ unsafe extern "system" fn window_proc(
                 state.height = client.bottom.max(0) as u32;
                 let scale = state.dpi as f32 / 96.0;
                 state.renderer.advance_motion();
+                state
+                    .renderer
+                    .set_maximized(unsafe { IsZoomed(window) }.as_bool());
                 state.model.advance_player_clock(Instant::now());
                 let painted = state.renderer.paint(
                     window,
@@ -525,7 +598,7 @@ unsafe extern "system" fn window_proc(
                 reveal_controls(state);
                 let scale = state.dpi as f32 / 96.0;
                 let x = signed_low_word(lparam.0) as f32 / scale;
-                let y = signed_high_word(lparam.0) as f32 / scale;
+                let y = signed_high_word(lparam.0) as f32 / scale - title_bar(state);
                 let hit = state.renderer.hit_test(x, y);
                 if state.model.collection_picker_open
                     && !matches!(
@@ -637,7 +710,7 @@ unsafe extern "system" fn window_proc(
             if let Some(state) = state_mut(window) {
                 let scale = state.dpi as f32 / 96.0;
                 let x = signed_low_word(lparam.0) as f32 / scale;
-                let y = signed_high_word(lparam.0) as f32 / scale;
+                let y = signed_high_word(lparam.0) as f32 / scale - title_bar(state);
                 if state.fullscreen.is_some() || over_video(state, x, y) {
                     reveal_controls(state);
                 } else {
@@ -743,7 +816,7 @@ unsafe extern "system" fn window_proc(
             if let Some(state) = state_mut(window) {
                 let scale = state.dpi as f32 / 96.0;
                 let x = signed_low_word(lparam.0) as f32 / scale;
-                let y = signed_high_word(lparam.0) as f32 / scale;
+                let y = signed_high_word(lparam.0) as f32 / scale - title_bar(state);
                 if state.clip_drag.is_some() {
                     finish_clip_drag(window, state, x, y);
                     let _ = unsafe { ReleaseCapture() };
@@ -776,7 +849,7 @@ unsafe extern "system" fn window_proc(
             if let Some(state) = state_mut(window) {
                 let scale = state.dpi as f32 / 96.0;
                 let x = signed_low_word(lparam.0) as f32 / scale;
-                let y = signed_high_word(lparam.0) as f32 / scale;
+                let y = signed_high_word(lparam.0) as f32 / scale - title_bar(state);
                 if let Some(Action::OpenClip(index)) = state.renderer.hit_test(x, y) {
                     state.model.context_menu = Some(ClipContextMenu { clip: index, x, y });
                     redraw(window);
@@ -2547,12 +2620,30 @@ fn update_controls_drag(state: &mut AppState, x: f32, settle: bool) {
     reveal_controls(state);
 }
 
+/// The shell's size in logical pixels: the client area without the title bar.
 fn logical_size(state: &AppState) -> (u32, u32) {
     let scale = state.dpi as f32 / 96.0;
     (
         ((state.width as f32 / scale).round() as u32).max(1),
-        ((state.height as f32 / scale).round() as u32).max(1),
+        ((state.height as f32 / scale - title_bar(state)).round() as u32).max(1),
     )
+}
+
+/// Rewa's own title bar above the shell; fullscreen has none.
+fn title_bar(state: &AppState) -> f32 {
+    if state.fullscreen.is_some() {
+        0.0
+    } else {
+        TITLE_BAR_HEIGHT
+    }
+}
+
+/// The frame Windows keeps around a window at this DPI; a maximized window hides it.
+fn frame_padding(window: HWND) -> i32 {
+    let dpi = unsafe { GetDpiForWindow(window) };
+    unsafe {
+        GetSystemMetricsForDpi(SM_CYFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
+    }
 }
 
 /// Whether the pointer rests on the preview's video, where moving brings the controls back.
@@ -2662,8 +2753,7 @@ fn update_player_window(state: &mut AppState) {
         return;
     }
     let scale = state.dpi as f32 / 96.0;
-    let logical_width = (state.width as f32 / scale).round() as u32;
-    let logical_height = (state.height as f32 / scale).round() as u32;
+    let (logical_width, logical_height) = logical_size(state);
     let bounds = if state.fullscreen.is_some() && state.model.page == crate::model::Page::Player {
         // the whole display, as on YouTube; the controls float over its foot
         crate::renderer::LogicalRect {
@@ -2682,7 +2772,7 @@ fn update_player_window(state: &mut AppState) {
             window,
             None,
             (bounds.left * scale).round() as i32,
-            (bounds.top * scale).round() as i32,
+            ((bounds.top + title_bar(state)) * scale).round() as i32,
             ((bounds.right - bounds.left) * scale).round().max(1.0) as i32,
             ((bounds.bottom - bounds.top) * scale).round().max(1.0) as i32,
             SWP_NOZORDER,
@@ -2732,7 +2822,7 @@ fn position_controls(state: &mut AppState) {
             overlay,
             Some(HWND_TOP),
             origin.x + (picture.left * scale).round() as i32,
-            origin.y + (picture.bottom * scale).round() as i32 - strip,
+            origin.y + ((picture.bottom + title_bar(state)) * scale).round() as i32 - strip,
             ((picture.right - picture.left) * scale).round().max(1.0) as i32,
             strip,
             SWP_NOACTIVATE,

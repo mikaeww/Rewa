@@ -34,6 +34,7 @@ the look is made in `renderer.rs` and then in the module of the same name under
 | WASAPI microphone meter | `parec`, only while the microphone test runs |
 | Explorer, shell drag and drop | GTK file launcher and `gdk::Drag` with a file list |
 | Tray icon, saved-clip toast | not on Linux |
+| Own title bar with minimize, maximize and close | GTK's window decoration |
 
 ## Checking
 
