@@ -6,6 +6,8 @@ pub mod autostart;
 pub use rewa_shell::clock;
 #[cfg(target_os = "windows")]
 pub mod icon;
+#[cfg(target_os = "windows")]
+pub mod layer;
 #[cfg(any(target_os = "windows", test))]
 pub use rewa_shell::model;
 #[cfg(any(target_os = "windows", test))]

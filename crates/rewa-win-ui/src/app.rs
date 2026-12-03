@@ -10,7 +10,8 @@ use windows::Win32::Foundation::{
     LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
-    DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
+    DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmFlush,
+    DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, ClientToScreen, EndPaint, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO,
@@ -41,10 +42,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPlacement, SetWindowPos,
     ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOWPLACEMENT, WM_CHAR, WM_DESTROY,
     WM_DPICHANGED, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP,
-    WM_SETCURSOR, WM_SETREDRAW, WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSW, WS_CHILD,
-    WS_CLIPCHILDREN, WS_DISABLED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW,
-    WS_POPUP, WS_VISIBLE,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE, WM_NCHITTEST, WM_PAINT,
+    WM_RBUTTONUP, WM_SETCURSOR, WM_SETREDRAW, WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
+    WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_DISABLED, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
 use windows::core::{PCWSTR, w};
 
@@ -56,16 +57,15 @@ use crate::model::{
 };
 use crate::player::{PLAYER_EVENT, Player};
 use crate::renderer::{
-    FULLSCREEN_HEADER_HEIGHT, Renderer, clips_overflow, editor_player_bounds,
-    editor_timeline_fraction, editor_timeline_rail, folder_column_contains, folder_column_overflow,
-    folder_width_at, fullscreen_picture, fullscreen_timeline_rail, fullscreen_volume_rail,
-    player_bounds, player_timeline_rail, player_volume_rail, settings_audio_gain_rail,
+    PLAYER_CONTROLS_HEIGHT, Renderer, clips_overflow, controls_layout, controls_picture,
+    editor_player_bounds, editor_timeline_fraction, editor_timeline_rail, folder_column_contains,
+    folder_column_overflow, folder_width_at, player_bounds, settings_audio_gain_rail,
     settings_gain_percent,
 };
 use rewa_windows::meter::{MicrophoneMeter, MicrophoneProbe};
 
 const WINDOW_CLASS: windows::core::PCWSTR = w!("RewaApplicationWindow");
-const FULLSCREEN_CONTROLS_CLASS: windows::core::PCWSTR = w!("RewaFullscreenControls");
+const CONTROLS_CLASS: windows::core::PCWSTR = w!("RewaPlayerControls");
 const CF_UNICODETEXT_FORMAT: u32 = 13;
 const PLAYER_TIMER: usize = 2;
 const WM_MOUSELEAVE_MESSAGE: u32 = 0x02a3;
@@ -78,19 +78,19 @@ const STATUS_INTERVAL: Duration = Duration::from_secs(1);
 const METER_INTERVAL: Duration = Duration::from_millis(66);
 const METER_RETRY: Duration = Duration::from_secs(2);
 const LIBRARY_WHEEL_STEP: f32 = 104.0;
-const FULLSCREEN_CONTROLS_LIFETIME: Duration = Duration::from_secs(3);
-const FULLSCREEN_CONTROLS_HEIGHT: f32 = 84.0;
+/// How long the controls stay after the pointer last moved, about YouTube's.
+const CONTROLS_LIFETIME: Duration = Duration::from_secs(2);
 
 struct AppState {
     model: UiModel,
     renderer: Renderer,
-    fullscreen_renderer: Renderer,
+    controls_renderer: Renderer,
     width: u32,
     height: u32,
     dpi: u32,
     player: Option<Player>,
     video_window: Option<HWND>,
-    fullscreen_overlay: Option<HWND>,
+    controls_overlay: Option<HWND>,
     text_drag: Option<TextDrag>,
     trim_updates: mpsc::Receiver<TrimUpdate>,
     trim_sender: mpsc::Sender<TrimUpdate>,
@@ -105,7 +105,6 @@ struct AppState {
     microphone_probe: Option<MicrophoneProbe>,
     microphone_due: Instant,
     editor_drag: Option<EditorDrag>,
-    editor_drag_origin: Option<(Duration, Duration)>,
     clip_drag: Option<ClipDrag>,
     slider_drag: Option<SliderDrag>,
     player_seek: Option<Instant>,
@@ -113,8 +112,8 @@ struct AppState {
     mouse_tracking: bool,
     overlay_mouse_tracking: bool,
     fullscreen: Option<FullscreenState>,
-    fullscreen_controls_until: Option<Instant>,
-    fullscreen_controls_visible: bool,
+    controls_until: Option<Instant>,
+    controls_visible: bool,
     fullscreen_cursor_position: Option<(i32, i32)>,
     fullscreen_primary_button_down: bool,
     notice_expiry: NoticeExpiry,
@@ -142,12 +141,10 @@ enum EditorDrag {
 enum SliderDrag {
     DesktopGain,
     MicrophoneGain,
-    PlayerSeek,
-    PlayerVolume,
     EditorPlayhead,
     FolderColumn,
-    FullscreenSeek,
-    FullscreenVolume,
+    ControlsSeek,
+    ControlsVolume,
 }
 
 #[derive(Clone, Copy)]
@@ -215,8 +212,8 @@ fn run_initialized() -> Result<(), String> {
         return Err(std::io::Error::last_os_error().to_string());
     }
     let fullscreen_controls_class = WNDCLASSW {
-        lpfnWndProc: Some(fullscreen_controls_proc),
-        lpszClassName: FULLSCREEN_CONTROLS_CLASS,
+        lpfnWndProc: Some(controls_proc),
+        lpszClassName: CONTROLS_CLASS,
         style: CS_HREDRAW | CS_VREDRAW,
         hCursor: unsafe { LoadCursorW(None, IDC_ARROW) }.unwrap_or_default(),
         ..Default::default()
@@ -237,13 +234,13 @@ fn run_initialized() -> Result<(), String> {
     let state = Box::new(AppState {
         model,
         renderer: Renderer::new()?,
-        fullscreen_renderer: Renderer::new()?,
+        controls_renderer: Renderer::new()?,
         width: 1440,
         height: 900,
         dpi: 96,
         player: None,
         video_window: None,
-        fullscreen_overlay: None,
+        controls_overlay: None,
         text_drag: None,
         trim_updates,
         trim_sender,
@@ -258,7 +255,6 @@ fn run_initialized() -> Result<(), String> {
         microphone_probe: None,
         microphone_due: Instant::now(),
         editor_drag: None,
-        editor_drag_origin: None,
         clip_drag: None,
         slider_drag: None,
         player_seek: None,
@@ -266,8 +262,8 @@ fn run_initialized() -> Result<(), String> {
         mouse_tracking: false,
         overlay_mouse_tracking: false,
         fullscreen: None,
-        fullscreen_controls_until: None,
-        fullscreen_controls_visible: false,
+        controls_until: None,
+        controls_visible: false,
         fullscreen_cursor_position: None,
         fullscreen_primary_button_down: false,
         notice_expiry: NoticeExpiry::default(),
@@ -316,10 +312,10 @@ fn run_initialized() -> Result<(), String> {
     }
     .map_err(|error| error.to_string())?;
     apply_titlebar_theme(window, unsafe { (*state).model.config.appearance.theme });
-    let fullscreen_overlay = unsafe {
+    let controls_overlay = unsafe {
         CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-            FULLSCREEN_CONTROLS_CLASS,
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
+            CONTROLS_CLASS,
             w!(""),
             WS_POPUP,
             0,
@@ -335,7 +331,7 @@ fn run_initialized() -> Result<(), String> {
     .map_err(|error| error.to_string())?;
     unsafe {
         (*state).video_window = Some(video_window);
-        (*state).fullscreen_overlay = Some(fullscreen_overlay);
+        (*state).controls_overlay = Some(controls_overlay);
         match Player::new(video_window, window) {
             Ok(player) => (*state).player = Some(player),
             Err(error) => {
@@ -408,6 +404,13 @@ unsafe extern "system" fn window_proc(
         }
         WM_NCHITTEST => unsafe { DefWindowProcW(window, message, wparam, lparam) },
         WM_SETCURSOR if low_word(lparam.0) as u32 == HTCLIENT => {
+            // the pointer rests out of sight with the controls in fullscreen, as on YouTube
+            if state_mut(window)
+                .is_some_and(|state| state.fullscreen.is_some() && !state.controls_visible)
+            {
+                unsafe { SetCursor(None) };
+                return LRESULT(1);
+            }
             let shape = state_mut(window).and_then(|state| {
                 if matches!(state.slider_drag, Some(SliderDrag::FolderColumn))
                     || state.renderer.hovered() == Some(&Action::DragFolderDivider)
@@ -440,6 +443,14 @@ unsafe extern "system" fn window_proc(
                     update_player_window(state);
                     redraw(window);
                 }
+            }
+            LRESULT(0)
+        }
+        WM_MOVE => {
+            if let Some(state) = state_mut(window)
+                && state.controls_visible
+            {
+                position_controls(state);
             }
             LRESULT(0)
         }
@@ -485,6 +496,7 @@ unsafe extern "system" fn window_proc(
                 state.height = client.bottom.max(0) as u32;
                 let scale = state.dpi as f32 / 96.0;
                 state.renderer.advance_motion();
+                state.model.advance_player_clock(Instant::now());
                 let painted = state.renderer.paint(
                     window,
                     &state.model,
@@ -510,7 +522,7 @@ unsafe extern "system" fn window_proc(
         }
         WM_LBUTTONDOWN => {
             if let Some(state) = state_mut(window) {
-                reveal_fullscreen_controls(state);
+                reveal_controls(state);
                 let scale = state.dpi as f32 / 96.0;
                 let x = signed_low_word(lparam.0) as f32 / scale;
                 let y = signed_high_word(lparam.0) as f32 / scale;
@@ -583,14 +595,9 @@ unsafe extern "system" fn window_proc(
                     Some(Action::DragEditorEnd) => Some(EditorDrag::End),
                     _ => None,
                 };
-                state.editor_drag_origin = state
-                    .editor_drag
-                    .map(|_| (state.model.editor_start, state.model.editor_end));
                 state.slider_drag = match hit.as_ref() {
                     Some(Action::DragDesktopGain) => Some(SliderDrag::DesktopGain),
                     Some(Action::DragMicrophoneGain) => Some(SliderDrag::MicrophoneGain),
-                    Some(Action::DragPlayerSeek) => Some(SliderDrag::PlayerSeek),
-                    Some(Action::DragPlayerVolume) => Some(SliderDrag::PlayerVolume),
                     Some(Action::DragEditorPlayhead) => Some(SliderDrag::EditorPlayhead),
                     Some(Action::DragFolderDivider) => Some(SliderDrag::FolderColumn),
                     _ => None,
@@ -619,7 +626,7 @@ unsafe extern "system" fn window_proc(
                         update_editor_drag(state, x, true);
                     }
                     if state.slider_drag.is_some() {
-                        update_slider_drag(state, x, y, true);
+                        update_slider_drag(state, x, true);
                     }
                     redraw(window);
                 }
@@ -628,12 +635,15 @@ unsafe extern "system" fn window_proc(
         }
         WM_MOUSEMOVE => {
             if let Some(state) = state_mut(window) {
-                if state.fullscreen.is_some() {
-                    reveal_fullscreen_controls(state);
-                }
                 let scale = state.dpi as f32 / 96.0;
                 let x = signed_low_word(lparam.0) as f32 / scale;
                 let y = signed_high_word(lparam.0) as f32 / scale;
+                if state.fullscreen.is_some() || over_video(state, x, y) {
+                    reveal_controls(state);
+                } else {
+                    // off the clip the video shows plain, so the strip goes at once
+                    state.controls_until = None;
+                }
                 if !state.mouse_tracking {
                     let mut tracking = TRACKMOUSEEVENT {
                         cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -663,7 +673,7 @@ unsafe extern "system" fn window_proc(
                     update_clip_drag(window, state, x, y);
                 }
                 if state.slider_drag.is_some() {
-                    update_slider_drag(state, x, y, false);
+                    update_slider_drag(state, x, false);
                 }
                 if state.text_drag.is_some() {
                     update_text_drag(state, x, y);
@@ -683,6 +693,9 @@ unsafe extern "system" fn window_proc(
         WM_MOUSELEAVE_MESSAGE => {
             if let Some(state) = state_mut(window) {
                 state.mouse_tracking = false;
+                if state.fullscreen.is_none() {
+                    state.controls_until = None;
+                }
                 if state.renderer.clear_hover() {
                     redraw(window);
                 }
@@ -738,13 +751,10 @@ unsafe extern "system" fn window_proc(
                 } else if state.editor_drag.is_some() {
                     update_editor_drag(state, x, true);
                     state.editor_drag = None;
-                    if let Some(previous) = state.editor_drag_origin.take() {
-                        state.model.commit_editor_trim_change(previous);
-                    }
                     let _ = unsafe { ReleaseCapture() };
                     redraw(window);
                 } else if state.slider_drag.is_some() {
-                    update_slider_drag(state, x, y, true);
+                    update_slider_drag(state, x, true);
                     if matches!(state.slider_drag, Some(SliderDrag::FolderColumn)) {
                         persist_appearance(&mut state.model);
                     }
@@ -907,12 +917,33 @@ unsafe extern "system" fn window_proc(
                         state.model.page,
                         crate::model::Page::Player | crate::model::Page::Editor
                     )
-                    && let Some(player) = &state.player
-                    && let Err(error) = player.toggle()
                 {
-                    state.model.notice = Some(error);
+                    if let Some(player) = &state.player
+                        && let Err(error) = player.toggle()
+                    {
+                        state.model.notice = Some(error);
+                    }
+                    reveal_controls(state);
                 }
                 redraw(window);
+            } else if wparam.0 == 0x26 || wparam.0 == 0x28 {
+                // up and down step the level, as on YouTube
+                if let Some(state) = state_mut(window)
+                    && state.model.prompt.is_none()
+                    && state.model.page == crate::model::Page::Player
+                {
+                    let level = state.model.stepped_player_volume(wparam.0 == 0x26);
+                    set_player_volume(state, level);
+                    reveal_controls(state);
+                }
+            } else if wparam.0 == 0x4d {
+                if let Some(state) = state_mut(window)
+                    && state.model.prompt.is_none()
+                    && state.model.page == crate::model::Page::Player
+                {
+                    toggle_player_mute(state);
+                    reveal_controls(state);
+                }
             } else if wparam.0 == 0x74 {
                 if let Some(state) = state_mut(window) {
                     handle_action(window, state, Action::Refresh);
@@ -991,9 +1022,9 @@ unsafe extern "system" fn window_proc(
                 }
                 let notice_changed = expire_notice(state);
                 let motion_changed = state.renderer.advance_motion();
-                let fullscreen_motion_changed = state.fullscreen_renderer.advance_motion();
+                let fullscreen_motion_changed = state.controls_renderer.advance_motion();
                 track_fullscreen_cursor(state);
-                let fullscreen_visibility_changed = update_fullscreen_controls_visibility(state);
+                let fullscreen_visibility_changed = update_controls_visibility(state);
                 if trim_changed
                     || replay_changed
                     || settings_changed
@@ -1011,12 +1042,12 @@ unsafe extern "system" fn window_proc(
                     keep_editor_preview_inside_selection(state);
                     redraw(window);
                 }
-                if state.fullscreen_controls_visible
+                if state.controls_visible
                     && (fullscreen_motion_changed
                         || fullscreen_visibility_changed
                         || state.model.page == crate::model::Page::Player)
                 {
-                    redraw_fullscreen_overlay(state);
+                    redraw_controls(state);
                 }
             }
             LRESULT(0)
@@ -1029,7 +1060,7 @@ unsafe extern "system" fn window_proc(
     }
 }
 
-unsafe extern "system" fn fullscreen_controls_proc(
+unsafe extern "system" fn controls_proc(
     window: HWND,
     message: u32,
     wparam: WPARAM,
@@ -1047,7 +1078,7 @@ unsafe extern "system" fn fullscreen_controls_proc(
         WM_SIZE => {
             if let Some(state) = state_mut(window) {
                 state
-                    .fullscreen_renderer
+                    .controls_renderer
                     .resize(low_word(lparam.0) as u32, high_word(lparam.0) as u32);
             }
             LRESULT(0)
@@ -1061,20 +1092,21 @@ unsafe extern "system" fn fullscreen_controls_proc(
                 let scale = state.dpi as f32 / 96.0;
                 let width = ((client.right.max(0) as f32 / scale).round() as u32).max(1);
                 let height = ((client.bottom.max(0) as f32 / scale).round() as u32).max(1);
-                let picture = fullscreen_picture(
-                    &state.model,
-                    ((state.width as f32 / scale).round() as u32).max(1),
-                    ((state.height as f32 / scale).round() as u32).max(1),
-                );
-                state.fullscreen_renderer.advance_motion();
-                let _ = state.fullscreen_renderer.paint_fullscreen_controls(
+                state.controls_renderer.advance_motion();
+                state.model.advance_player_clock(Instant::now());
+                let _ = state.controls_renderer.paint_player_controls(
                     window,
                     &state.model,
                     width,
                     height,
-                    picture,
+                    state.dpi,
                 );
-                if state.fullscreen_renderer.is_animating() {
+                // the strip has no vblank of its own: wait for the compositor, then paint
+                // the next frame while the level slides or the playhead moves
+                if state.controls_renderer.is_animating()
+                    || (state.model.player_playing && state.controls_visible)
+                {
+                    let _ = unsafe { DwmFlush() };
                     redraw(window);
                 }
             }
@@ -1083,7 +1115,7 @@ unsafe extern "system" fn fullscreen_controls_proc(
         }
         WM_MOUSEMOVE => {
             if let Some(state) = state_mut(window) {
-                reveal_fullscreen_controls(state);
+                reveal_controls(state);
                 if !state.overlay_mouse_tracking {
                     let mut tracking = TRACKMOUSEEVENT {
                         cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -1098,12 +1130,12 @@ unsafe extern "system" fn fullscreen_controls_proc(
                 let scale = state.dpi as f32 / 96.0;
                 let x = signed_low_word(lparam.0) as f32 / scale;
                 let y = signed_high_word(lparam.0) as f32 / scale;
-                let hover_changed = state.fullscreen_renderer.update_hover(x, y);
+                let hover_changed = state.controls_renderer.update_hover(x, y);
                 if matches!(
                     state.slider_drag,
-                    Some(SliderDrag::FullscreenSeek | SliderDrag::FullscreenVolume)
+                    Some(SliderDrag::ControlsSeek | SliderDrag::ControlsVolume)
                 ) {
-                    update_fullscreen_slider_drag(state, x, y, false);
+                    update_controls_drag(state, x, false);
                 }
                 if hover_changed || state.slider_drag.is_some() {
                     redraw(window);
@@ -1114,9 +1146,8 @@ unsafe extern "system" fn fullscreen_controls_proc(
         WM_MOUSELEAVE_MESSAGE => {
             if let Some(state) = state_mut(window) {
                 state.overlay_mouse_tracking = false;
-                state.fullscreen_controls_until =
-                    Some(Instant::now() + FULLSCREEN_CONTROLS_LIFETIME);
-                if state.fullscreen_renderer.clear_hover() {
+                state.controls_until = Some(Instant::now() + CONTROLS_LIFETIME);
+                if state.controls_renderer.clear_hover() {
                     redraw(window);
                 }
             }
@@ -1124,18 +1155,23 @@ unsafe extern "system" fn fullscreen_controls_proc(
         }
         WM_LBUTTONDOWN => {
             if let Some(state) = state_mut(window) {
-                reveal_fullscreen_controls(state);
+                reveal_controls(state);
                 let scale = state.dpi as f32 / 96.0;
                 let x = signed_low_word(lparam.0) as f32 / scale;
                 let y = signed_high_word(lparam.0) as f32 / scale;
-                state.slider_drag = match state.fullscreen_renderer.hit_test(x, y) {
-                    Some(Action::DragPlayerSeek) => Some(SliderDrag::FullscreenSeek),
-                    Some(Action::DragPlayerVolume) => Some(SliderDrag::FullscreenVolume),
+                state.slider_drag = match state.controls_renderer.hit_test(x, y) {
+                    Some(Action::DragPlayerSeek) => Some(SliderDrag::ControlsSeek),
+                    Some(Action::DragPlayerVolume) => Some(SliderDrag::ControlsVolume),
                     _ => None,
                 };
                 if state.slider_drag.is_some() {
                     unsafe { SetCapture(window) };
-                    update_fullscreen_slider_drag(state, x, y, true);
+                    state.controls_renderer.hold(match state.slider_drag {
+                        Some(SliderDrag::ControlsSeek) => Some(Action::DragPlayerSeek),
+                        Some(SliderDrag::ControlsVolume) => Some(Action::DragPlayerVolume),
+                        _ => None,
+                    });
+                    update_controls_drag(state, x, true);
                     redraw(window);
                 }
             }
@@ -1148,13 +1184,14 @@ unsafe extern "system" fn fullscreen_controls_proc(
                 let y = signed_high_word(lparam.0) as f32 / scale;
                 if matches!(
                     state.slider_drag,
-                    Some(SliderDrag::FullscreenSeek | SliderDrag::FullscreenVolume)
+                    Some(SliderDrag::ControlsSeek | SliderDrag::ControlsVolume)
                 ) {
-                    update_fullscreen_slider_drag(state, x, y, true);
+                    update_controls_drag(state, x, true);
                     state.slider_drag = None;
+                    state.controls_renderer.hold(None);
                     let _ = unsafe { ReleaseCapture() };
                     redraw(window);
-                } else if let Some(action) = state.fullscreen_renderer.hit_test(x, y)
+                } else if let Some(action) = state.controls_renderer.hit_test(x, y)
                     && let Ok(parent) = unsafe { GetParent(window) }
                 {
                     handle_action(parent, state, action);
@@ -1309,10 +1346,6 @@ fn handle_action(window: HWND, state: &mut AppState, action: Action) {
         }
         Action::ToggleCapturePanel => {
             state.model.capture_panel_open = !state.model.capture_panel_open;
-        }
-        Action::ToggleSidebar => {
-            state.model.toggle_sidebar();
-            update_player_window(state);
         }
         Action::ToggleMicrophoneTest => {
             state.model.toggle_microphone_test();
@@ -1525,17 +1558,6 @@ fn handle_action(window: HWND, state: &mut AppState, action: Action) {
         Action::EditActiveClip => {
             exit_player_fullscreen(window, state);
             begin_editor(state);
-        }
-        Action::SetTrimReplace(replace) => state.model.trim_replace_original = replace,
-        Action::UndoEditorTrim => {
-            if state.model.undo_editor_trim() {
-                seek_editor_preview(state, state.model.editor_start, true);
-            }
-        }
-        Action::RedoEditorTrim => {
-            if state.model.redo_editor_trim() {
-                seek_editor_preview(state, state.model.editor_start, true);
-            }
         }
         Action::ResetEditorTrim => state.model.reset_editor_trim(),
         Action::SetEditorStartToPlayhead => state.model.set_editor_start_to_playhead(),
@@ -2455,7 +2477,7 @@ fn move_clip_paths_to_collection(state: &mut AppState, paths: &[PathBuf], collec
     };
 }
 
-fn update_slider_drag(state: &mut AppState, x: f32, y: f32, settle: bool) {
+fn update_slider_drag(state: &mut AppState, x: f32, settle: bool) {
     let Some(drag) = state.slider_drag else {
         return;
     };
@@ -2464,34 +2486,12 @@ fn update_slider_drag(state: &mut AppState, x: f32, y: f32, settle: bool) {
     let height = ((state.height as f32 / scale).round() as u32).max(1);
     match drag {
         SliderDrag::DesktopGain => {
-            let rail = settings_audio_gain_rail(&state.model, width, height, 2);
+            let rail = settings_audio_gain_rail(width, height, 2);
             state.model.config.audio.desktop_gain_percent = settings_gain_percent(rail, x);
         }
         SliderDrag::MicrophoneGain => {
-            let rail = settings_audio_gain_rail(&state.model, width, height, 4);
+            let rail = settings_audio_gain_rail(width, height, 4);
             state.model.config.audio.microphone_gain_percent = settings_gain_percent(rail, x);
-        }
-        SliderDrag::PlayerSeek => {
-            let rail = player_timeline_rail(&state.model, width, height);
-            let fraction = ((x - rail.left) / (rail.right - rail.left).max(1.0)).clamp(0.0, 1.0);
-            let fraction = f64::from(fraction);
-            state.model.player_position_seconds = state.model.player_duration_seconds * fraction;
-            let should_seek = settle
-                || state
-                    .player_seek
-                    .is_none_or(|issued| issued.elapsed() >= PLAYER_SEEK_INTERVAL);
-            if should_seek {
-                if let Some(player) = &state.player {
-                    let _ = player.seek_fraction(fraction);
-                }
-                state.player_seek = Some(Instant::now());
-            }
-        }
-        SliderDrag::PlayerVolume => {
-            let rail = player_volume_rail(&state.model, width, height);
-            let fraction =
-                (1.0 - (y - rail.top) / (rail.bottom - rail.top).max(1.0)).clamp(0.0, 1.0);
-            set_player_volume(state, (fraction * 100.0).round() as u8);
         }
         SliderDrag::EditorPlayhead => {
             let Some(timing) = &state.model.editor_timing else {
@@ -2506,22 +2506,22 @@ fn update_slider_drag(state: &mut AppState, x: f32, y: f32, settle: bool) {
             seek_editor_preview(state, position, settle);
         }
         SliderDrag::FolderColumn => {
-            state.model.config.appearance.folder_width = Some(folder_width_at(&state.model, x));
+            state.model.config.appearance.folder_width = Some(folder_width_at(x));
         }
-        SliderDrag::FullscreenSeek | SliderDrag::FullscreenVolume => {}
+        SliderDrag::ControlsSeek | SliderDrag::ControlsVolume => {}
     }
 }
 
-fn update_fullscreen_slider_drag(state: &mut AppState, x: f32, y: f32, settle: bool) {
-    let scale = state.dpi as f32 / 96.0;
-    let width = ((state.width as f32 / scale).round() as u32).max(1);
-    let height = FULLSCREEN_CONTROLS_HEIGHT.round() as u32;
+fn update_controls_drag(state: &mut AppState, x: f32, settle: bool) {
+    let (width, height) = logical_size(state);
+    let picture = controls_picture(&state.model, width, height, state.fullscreen.is_some());
+    let layout = controls_layout(picture.right - picture.left);
+    let fraction = |rail: crate::renderer::LogicalRect| {
+        ((x - rail.left) / (rail.right - rail.left).max(1.0)).clamp(0.0, 1.0)
+    };
     match state.slider_drag {
-        Some(SliderDrag::FullscreenSeek) => {
-            let main_height = ((state.height as f32 / scale).round() as u32).max(1);
-            let rail = fullscreen_timeline_rail(&state.model, width, main_height, height as f32);
-            let fraction = ((x - rail.left) / (rail.right - rail.left).max(1.0)).clamp(0.0, 1.0);
-            let fraction = f64::from(fraction);
+        Some(SliderDrag::ControlsSeek) => {
+            let fraction = f64::from(fraction(layout.seek));
             state.model.player_position_seconds = state.model.player_duration_seconds * fraction;
             let should_seek = settle
                 || state
@@ -2534,15 +2534,34 @@ fn update_fullscreen_slider_drag(state: &mut AppState, x: f32, y: f32, settle: b
                 state.player_seek = Some(Instant::now());
             }
         }
-        Some(SliderDrag::FullscreenVolume) => {
-            let rail = fullscreen_volume_rail(width, height);
-            let fraction = ((x - rail.left) / (rail.right - rail.left).max(1.0)).clamp(0.0, 1.0);
-            let _ = y;
-            set_player_volume(state, (fraction * 100.0).round() as u8);
+        Some(SliderDrag::ControlsVolume) => {
+            set_player_volume(state, (fraction(layout.volume) * 100.0).round() as u8);
         }
         _ => {}
     }
-    reveal_fullscreen_controls(state);
+    reveal_controls(state);
+}
+
+fn logical_size(state: &AppState) -> (u32, u32) {
+    let scale = state.dpi as f32 / 96.0;
+    (
+        ((state.width as f32 / scale).round() as u32).max(1),
+        ((state.height as f32 / scale).round() as u32).max(1),
+    )
+}
+
+/// Whether the pointer rests on the preview's video, where moving brings the controls back.
+fn over_video(state: &AppState, x: f32, y: f32) -> bool {
+    let (width, height) = logical_size(state);
+    state.model.page == crate::model::Page::Player
+        && controls_picture(&state.model, width, height, state.fullscreen.is_some()).contains(x, y)
+}
+
+/// The controls belong to the preview's video, not to the editor or a dialog over it.
+fn controls_apply(state: &AppState) -> bool {
+    state.model.page == crate::model::Page::Player
+        && state.model.prompt.is_none()
+        && state.model.pending_delete.is_none()
 }
 
 fn update_text_drag(state: &mut AppState, x: f32, y: f32) {
@@ -2627,24 +2646,26 @@ fn update_player_window(state: &mut AppState) {
         unsafe {
             let _ = ShowWindow(window, SW_HIDE);
         }
+        hide_controls(state);
         return;
     }
     if state.model.prompt.is_some() || state.model.pending_delete.is_some() {
         unsafe {
             let _ = ShowWindow(window, SW_HIDE);
         }
+        hide_controls(state);
         return;
     }
     let scale = state.dpi as f32 / 96.0;
     let logical_width = (state.width as f32 / scale).round() as u32;
     let logical_height = (state.height as f32 / scale).round() as u32;
     let bounds = if state.fullscreen.is_some() && state.model.page == crate::model::Page::Player {
-        // the controls float over the foot of the video and hide after a few seconds
+        // the whole display, as on YouTube; the controls float over its foot
         crate::renderer::LogicalRect {
             left: 0.0,
-            top: FULLSCREEN_HEADER_HEIGHT,
-            right: logical_width as f32,
-            bottom: (logical_height as f32).max(FULLSCREEN_HEADER_HEIGHT + 1.0),
+            top: 0.0,
+            right: (logical_width as f32).max(1.0),
+            bottom: (logical_height as f32).max(1.0),
         }
     } else if state.model.page == crate::model::Page::Editor {
         editor_player_bounds(&state.model, logical_width, logical_height)
@@ -2668,13 +2689,26 @@ fn update_player_window(state: &mut AppState) {
     if let Some(player) = &state.player {
         player.update_video();
     }
-    if state.fullscreen.is_some() {
-        position_fullscreen_overlay(state);
+    if controls_apply(state) {
+        position_controls(state);
+    } else {
+        hide_controls(state);
     }
 }
 
-fn position_fullscreen_overlay(state: &mut AppState) {
-    let Some(overlay) = state.fullscreen_overlay else {
+fn hide_controls(state: &mut AppState) {
+    state.controls_until = None;
+    state.controls_visible = false;
+    if let Some(overlay) = state.controls_overlay {
+        unsafe {
+            let _ = ShowWindow(overlay, SW_HIDE);
+        }
+    }
+}
+
+/// The strip covers the foot of the video, in the preview and in fullscreen alike.
+fn position_controls(state: &mut AppState) {
+    let Some(overlay) = state.controls_overlay else {
         return;
     };
     let Ok(owner) = (unsafe { GetParent(overlay) }) else {
@@ -2685,35 +2719,37 @@ fn position_fullscreen_overlay(state: &mut AppState) {
         return;
     }
     let scale = state.dpi as f32 / 96.0;
-    let height = (FULLSCREEN_CONTROLS_HEIGHT * scale).round().max(1.0) as i32;
+    let (width, height) = logical_size(state);
+    let picture = controls_picture(&state.model, width, height, state.fullscreen.is_some());
+    let strip = (PLAYER_CONTROLS_HEIGHT * scale).round().max(1.0) as i32;
     let _ = unsafe {
         SetWindowPos(
             overlay,
             Some(HWND_TOP),
-            origin.x,
-            origin.y + state.height as i32 - height,
-            state.width as i32,
-            height,
+            origin.x + (picture.left * scale).round() as i32,
+            origin.y + (picture.bottom * scale).round() as i32 - strip,
+            ((picture.right - picture.left) * scale).round().max(1.0) as i32,
+            strip,
             SWP_NOACTIVATE,
         )
     };
 }
 
-fn reveal_fullscreen_controls(state: &mut AppState) {
-    if state.fullscreen.is_none() {
+fn reveal_controls(state: &mut AppState) {
+    if !controls_apply(state) {
         return;
     }
-    state.fullscreen_controls_until = Some(Instant::now() + FULLSCREEN_CONTROLS_LIFETIME);
-    if !state.fullscreen_controls_visible {
-        state.fullscreen_controls_visible = true;
-        position_fullscreen_overlay(state);
-        if let Some(overlay) = state.fullscreen_overlay {
+    state.controls_until = Some(Instant::now() + CONTROLS_LIFETIME);
+    if !state.controls_visible {
+        state.controls_visible = true;
+        position_controls(state);
+        if let Some(overlay) = state.controls_overlay {
             unsafe {
                 let _ = ShowWindow(overlay, SW_SHOW);
             }
         }
     }
-    redraw_fullscreen_overlay(state);
+    redraw_controls(state);
 }
 
 fn track_fullscreen_cursor(state: &mut AppState) {
@@ -2726,7 +2762,7 @@ fn track_fullscreen_cursor(state: &mut AppState) {
     let primary_down = button_state < 0;
     let clicked_since_last_poll = (button_state as u16 & 0x0001) != 0;
     if clicked_since_last_poll || (primary_down && !state.fullscreen_primary_button_down) {
-        reveal_fullscreen_controls(state);
+        reveal_controls(state);
     }
     state.fullscreen_primary_button_down = primary_down;
 
@@ -2737,35 +2773,43 @@ fn track_fullscreen_cursor(state: &mut AppState) {
     let current = (cursor.x, cursor.y);
     if state.fullscreen_cursor_position != Some(current) {
         state.fullscreen_cursor_position = Some(current);
-        reveal_fullscreen_controls(state);
+        reveal_controls(state);
     }
 }
 
-fn update_fullscreen_controls_visibility(state: &mut AppState) -> bool {
+fn update_controls_visibility(state: &mut AppState) -> bool {
     let dragging = matches!(
         state.slider_drag,
-        Some(SliderDrag::FullscreenSeek | SliderDrag::FullscreenVolume)
+        Some(SliderDrag::ControlsSeek | SliderDrag::ControlsVolume)
     );
-    let should_show = state.fullscreen.is_some()
+    let should_show = controls_apply(state)
         && (state.overlay_mouse_tracking
             || dragging
             || state
-                .fullscreen_controls_until
+                .controls_until
                 .is_some_and(|deadline| Instant::now() < deadline));
-    if should_show == state.fullscreen_controls_visible {
+    if should_show == state.controls_visible {
         return false;
     }
-    state.fullscreen_controls_visible = should_show;
-    if let Some(overlay) = state.fullscreen_overlay {
+    state.controls_visible = should_show;
+    if should_show {
+        position_controls(state);
+    }
+    if let Some(overlay) = state.controls_overlay {
         unsafe {
             let _ = ShowWindow(overlay, if should_show { SW_SHOW } else { SW_HIDE });
         }
     }
+    if should_show {
+        redraw_controls(state);
+    } else if state.fullscreen.is_some() {
+        unsafe { SetCursor(None) };
+    }
     true
 }
 
-fn redraw_fullscreen_overlay(state: &AppState) {
-    if let Some(overlay) = state.fullscreen_overlay {
+fn redraw_controls(state: &AppState) {
+    if let Some(overlay) = state.controls_overlay {
         redraw(overlay);
     }
 }
@@ -2813,19 +2857,19 @@ fn toggle_player_fullscreen(window: HWND, state: &mut AppState) {
         );
     }
     update_player_window(state);
-    reveal_fullscreen_controls(state);
+    reveal_controls(state);
 }
 
 fn exit_player_fullscreen(window: HWND, state: &mut AppState) {
     let Some(fullscreen) = state.fullscreen.take() else {
         return;
     };
-    state.fullscreen_controls_until = None;
-    state.fullscreen_controls_visible = false;
+    state.controls_until = None;
+    state.controls_visible = false;
     state.overlay_mouse_tracking = false;
     state.fullscreen_cursor_position = None;
     state.fullscreen_primary_button_down = false;
-    if let Some(overlay) = state.fullscreen_overlay {
+    if let Some(overlay) = state.controls_overlay {
         unsafe {
             let _ = ShowWindow(overlay, SW_HIDE);
         }
@@ -2845,6 +2889,7 @@ fn exit_player_fullscreen(window: HWND, state: &mut AppState) {
         );
     }
     update_player_window(state);
+    reveal_controls(state);
 }
 
 /// Holds painting while the window changes frame, size and child placement, then
@@ -2888,17 +2933,15 @@ fn sync_player_state(state: &mut AppState) {
     let dragging_playhead = state.editor_drag.is_some()
         || matches!(
             state.slider_drag,
-            Some(SliderDrag::PlayerSeek | SliderDrag::EditorPlayhead | SliderDrag::FullscreenSeek)
+            Some(SliderDrag::EditorPlayhead | SliderDrag::ControlsSeek)
         );
     state.model.player_duration_seconds = snapshot.duration_seconds;
     if !dragging_playhead {
-        state.model.player_position_seconds = if snapshot.duration_seconds > 0.0 {
-            snapshot
-                .position_seconds
-                .clamp(0.0, snapshot.duration_seconds)
-        } else {
-            0.0
-        };
+        state.model.observe_player_position(
+            snapshot.position_seconds,
+            snapshot.playing,
+            Instant::now(),
+        );
     }
     state.model.player_aspect_ratio = snapshot.aspect_ratio;
     state.model.player_video_width = snapshot.video_width;

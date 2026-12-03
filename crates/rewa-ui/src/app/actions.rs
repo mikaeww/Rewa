@@ -109,7 +109,6 @@ pub(crate) fn handle_action(app: &mut App, action: Action) {
         Action::ToggleCapturePanel => {
             app.model.capture_panel_open = !app.model.capture_panel_open;
         }
-        Action::ToggleSidebar => app.model.toggle_sidebar(),
         Action::ToggleMicrophoneTest => {
             app.model.toggle_microphone_test();
             if app.model.microphone_test {
@@ -276,19 +275,6 @@ pub(crate) fn handle_action(app: &mut App, action: Action) {
         Action::EditActiveClip => {
             media::exit_player_fullscreen(app);
             media::begin_editor(app);
-        }
-        Action::SetTrimReplace(replace) => app.model.trim_replace_original = replace,
-        Action::UndoEditorTrim => {
-            if app.model.undo_editor_trim() {
-                let start = app.model.editor_start;
-                media::seek_editor_preview(app, start, true);
-            }
-        }
-        Action::RedoEditorTrim => {
-            if app.model.redo_editor_trim() {
-                let start = app.model.editor_start;
-                media::seek_editor_preview(app, start, true);
-            }
         }
         Action::ResetEditorTrim => app.model.reset_editor_trim(),
         Action::SetEditorStartToPlayhead => app.model.set_editor_start_to_playhead(),

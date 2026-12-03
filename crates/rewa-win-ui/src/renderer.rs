@@ -3,19 +3,22 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{HWND, PROPERTYKEY};
+use windows::Win32::Foundation::{COLORREF, HWND, POINT, PROPERTYKEY, RECT, SIZE};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U, D2D1_COLOR_F, D2D1_FIGURE_BEGIN, D2D1_FIGURE_BEGIN_FILLED,
-    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN,
+    D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F,
+    D2D1_FIGURE_BEGIN, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED,
+    D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_SMALL,
     D2D1_BITMAP_BRUSH_PROPERTIES, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_CAP_STYLE_ROUND,
     D2D1_DASH_STYLE_SOLID, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_LINE_JOIN_ROUND,
-    D2D1_RENDER_TARGET_PROPERTIES, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
-    D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1CreateFactory, ID2D1Bitmap, ID2D1Factory,
-    ID2D1HwndRenderTarget, ID2D1PathGeometry, ID2D1SolidColorBrush, ID2D1StrokeStyle,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2, D2D1_HWND_RENDER_TARGET_PROPERTIES,
+    D2D1_LINE_JOIN_ROUND, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_RENDER_TARGET_PROPERTIES,
+    D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES, D2D1_SWEEP_DIRECTION_CLOCKWISE,
+    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1Bitmap, ID2D1DCRenderTarget,
+    ID2D1Factory, ID2D1HwndRenderTarget, ID2D1PathGeometry, ID2D1RenderTarget,
+    ID2D1SolidColorBrush, ID2D1StrokeStyle,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
@@ -25,7 +28,13 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
     DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection, IDWriteTextFormat,
 };
-use windows::Win32::Graphics::Gdi::{DeleteObject, HPALETTE};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Gdi::{
+    AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, DeleteObject, HPALETTE,
+};
+use windows::Win32::UI::WindowsAndMessaging::{ULW_ALPHA, UpdateLayeredWindow};
+
+use crate::layer::Layer;
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, IWICImagingFactory, WICBitmapIgnoreAlpha,
 };
@@ -193,28 +202,25 @@ pub const fn palette_for(theme: Theme) -> Palette {
 const RADIUS: f32 = 10.0;
 const RADIUS_SMALL: f32 = 8.0;
 const RADIUS_LARGE: f32 = 12.0;
-const SIDEBAR_WIDTH: f32 = 212.0;
-const SIDEBAR_COLLAPSED_WIDTH: f32 = 64.0;
+/// The rail never widens: icons only, the ghost on top.
+const SIDEBAR_WIDTH: f32 = 72.0;
 const CONTENT_PADDING: f32 = 28.0;
 /// Frame visible around the stage card on its three free sides.
 const STAGE_INSET: f32 = 8.0;
 const SIDEBAR_ROW_INSET: f32 = 12.0;
-/// Row icons share one column in both sidebar states, so nothing jumps while it folds.
-const SIDEBAR_ICON_LEFT: f32 = 24.0;
+const SIDEBAR_ICON_SIZE: f32 = 20.0;
+const SIDEBAR_ICON_LEFT: f32 = (SIDEBAR_WIDTH - SIDEBAR_ICON_SIZE) / 2.0;
 const LIBRARY_BODY_OFFSET: f32 = 58.0;
 const POPOVER_WIDTH: f32 = 304.0;
 /// Top of the video stage in preview and editor; the player child window uses it too.
 const PLAYER_TOP: f32 = STAGE_INSET + 22.0 + 54.0;
-/// Black band above the fullscreen video that holds the way back.
-pub const FULLSCREEN_HEADER_HEIGHT: f32 = 78.0;
 const CAPTURE_ROW_HEIGHT: f32 = 36.0;
 const FILTER_PANEL_WIDTH: f32 = 272.0;
 const CLIP_GAP: f32 = 18.0;
-const CLIP_META_HEIGHT: f32 = 48.0;
 const COMPACT_GAP: f32 = 10.0;
 const COMPACT_CARD_WIDTH: f32 = 150.0;
 const COMPACT_META_HEIGHT: f32 = 28.0;
-const CLIP_SECTION_HEADER: f32 = 34.0;
+const CLIP_SECTION_HEADER: f32 = 40.0;
 const CLIP_GROUP_GAP: f32 = 22.0;
 const CLIP_SCROLL_RESERVE: f32 = 14.0;
 const FILTER_ROW_PITCH: f32 = 56.0;
@@ -230,17 +236,15 @@ const SETTINGS_LINE_HEIGHT: f32 = 58.0;
 const SETTINGS_CONTENT_WIDTH: f32 = 640.0;
 const METER_WIDTH: f32 = 84.0;
 const NAVIGATION_TOP: f32 = 62.0;
-const NAVIGATION_HEIGHT: f32 = 30.0;
-const NAVIGATION_PITCH: f32 = 32.0;
-const EDITOR_BOTTOM_RESERVE: f32 = 226.0;
-/// Room under the preview's video for the playback row.
-const PLAYER_BOTTOM_RESERVE: f32 = 84.0;
-const PLAYER_ARROW_GUTTER: f32 = 48.0;
-/// Where the seek rail starts under the video, after play and the time.
-const PLAYER_RAIL_LEFT: f32 = 118.0;
-/// Middle of the playback row, measured from the foot of the video.
-const PLAYBACK_ROW_CENTER: f32 = 38.0;
-const EDITOR_TIMELINE_HEIGHT: f32 = 118.0;
+const NAVIGATION_HEIGHT: f32 = 36.0;
+const NAVIGATION_PITCH: f32 = 40.0;
+/// Room under the preview's video; its controls float inside the picture.
+const PLAYER_BOTTOM_RESERVE: f32 = 36.0;
+/// The controls strip over the foot of the video, in the preview and in fullscreen.
+pub const PLAYER_CONTROLS_HEIGHT: f32 = 84.0;
+/// Room under the editor's video for its times row and the film strip.
+const EDITOR_BOTTOM_RESERVE: f32 = 148.0;
+const CONTROLS_INSET: f32 = 12.0;
 
 #[derive(Debug, Clone, Copy)]
 enum Glyph {
@@ -262,21 +266,17 @@ enum Glyph {
     Star,
     StarFilled,
     External,
-    Pencil,
     Play,
     Pause,
     ChevronLeft,
     ChevronRight,
     Fullscreen,
-    ChevronDown,
     Close,
     Sidebar,
     Check,
     Record,
     Info,
     UpDown,
-    Undo,
-    Redo,
     Muted,
 }
 
@@ -315,7 +315,7 @@ pub struct LogicalRect {
 }
 
 impl LogicalRect {
-    fn contains(self, x: f32, y: f32) -> bool {
+    pub fn contains(self, x: f32, y: f32) -> bool {
         x >= self.left && x <= self.right && y >= self.top && y <= self.bottom
     }
 
@@ -331,7 +331,7 @@ impl LogicalRect {
 
 pub fn player_bounds(model: &UiModel, width: u32, height: u32) -> LogicalRect {
     video_stage(
-        sidebar_width(model.sidebar_collapsed) + CONTENT_PADDING,
+        SIDEBAR_WIDTH + CONTENT_PADDING,
         width as f32 - CONTENT_PADDING,
         height as f32,
         model,
@@ -342,35 +342,32 @@ pub fn editor_player_bounds(model: &UiModel, width: u32, height: u32) -> Logical
     player_bounds(model, width, height)
 }
 
-/// The video stage of preview and editor; the player child window takes the same
-/// rectangle. The preview gives the video 85 % of the width, the clip arrows sit beside it.
+/// The video stage of preview and editor, 95 % of the width; the player child window
+/// takes the same rectangle.
 fn video_stage(left: f32, right: f32, height: f32, model: &UiModel) -> LogicalRect {
-    let (side, bottom) = if model.page == Page::Editor {
-        let detail = if right - left >= 960.0 { 300.0 } else { 0.0 };
-        ((0.0, detail), (height - EDITOR_BOTTOM_RESERVE).max(360.0))
+    let gutter = (right - left) * 0.025;
+    let bottom = if model.page == Page::Editor {
+        (height - EDITOR_BOTTOM_RESERVE).max(360.0)
     } else {
-        let gutter = ((right - left) * 0.075).max(PLAYER_ARROW_GUTTER);
-        (
-            (gutter, gutter),
-            (height - PLAYER_BOTTOM_RESERVE).max(390.0),
-        )
+        (height - PLAYER_BOTTOM_RESERVE).max(390.0)
     };
     fit_aspect(
-        rect(left + side.0, PLAYER_TOP, right - side.1, bottom),
+        rect(left + gutter, PLAYER_TOP, right - gutter, bottom),
         model.player_aspect_ratio,
     )
 }
 
 pub fn editor_timeline_rail(model: &UiModel, width: u32, height: u32) -> LogicalRect {
-    let left = sidebar_width(model.sidebar_collapsed) + CONTENT_PADDING;
-    let right = width as f32 - CONTENT_PADDING;
-    let stage = editor_player_bounds(model, width, height);
-    let timeline_top = stage.bottom + 92.0;
+    editor_track(editor_player_bounds(model, width, height))
+}
+
+/// The film strip under the editor's video, as wide as the picture.
+fn editor_track(stage: LogicalRect) -> LogicalRect {
     rect(
-        left + 24.0,
-        timeline_top + 34.0,
-        right - 24.0,
-        timeline_top + 94.0,
+        stage.left,
+        stage.bottom + 48.0,
+        stage.right,
+        stage.bottom + 120.0,
     )
 }
 
@@ -378,70 +375,65 @@ pub fn editor_timeline_fraction(rail: LogicalRect, x: f32) -> u16 {
     (((x - rail.left) / (rail.right - rail.left).max(1.0)).clamp(0.0, 1.0) * 1000.0).round() as u16
 }
 
-pub fn player_timeline_rail(model: &UiModel, width: u32, height: u32) -> LogicalRect {
-    let stage = player_bounds(model, width, height);
-    playback_rail(
-        stage.left,
-        stage.right,
-        stage.bottom + PLAYBACK_ROW_CENTER,
-        false,
-    )
-}
-
-/// Where the seek rail runs in a playback row; play sits before it, the doors after.
-fn playback_rail(left: f32, right: f32, center: f32, with_mute: bool) -> LogicalRect {
-    rect(
-        left + PLAYER_RAIL_LEFT,
-        center - 2.0,
-        right - if with_mute { 76.0 } else { 40.0 },
-        center + 2.0,
-    )
-}
-
-/// The picture inside the fullscreen video area, once its aspect is kept.
+/// The picture on the fullscreen display, once its aspect is kept; nothing else is shown.
 pub fn fullscreen_picture(model: &UiModel, width: u32, height: u32) -> LogicalRect {
     fit_aspect(
-        rect(0.0, FULLSCREEN_HEADER_HEIGHT, width as f32, height as f32),
+        rect(0.0, 0.0, width as f32, height as f32),
         model.player_aspect_ratio,
     )
 }
 
-pub fn player_volume_rail(model: &UiModel, width: u32, height: u32) -> LogicalRect {
-    let stage = player_bounds(model, width, height);
-    let switch_top = (stage.top + stage.bottom) / 2.0 - 22.0;
-    let volume_x = stage.right + 78.0;
-    let volume_top = switch_top - 76.0;
-    rect(
-        volume_x - 2.5,
-        volume_top + 38.0,
-        volume_x + 2.5,
-        switch_top + 120.0,
-    )
+/// The picture the controls float over: the preview's stage, or the fullscreen video.
+pub fn controls_picture(model: &UiModel, width: u32, height: u32, fullscreen: bool) -> LogicalRect {
+    if fullscreen {
+        fullscreen_picture(model, width, height)
+    } else {
+        player_bounds(model, width, height)
+    }
 }
 
-pub fn fullscreen_timeline_rail(
-    model: &UiModel,
-    width: u32,
-    height: u32,
-    controls_height: f32,
-) -> LogicalRect {
-    let picture = fullscreen_picture(model, width, height);
-    playback_rail(picture.left, picture.right, controls_height / 2.0, true)
+/// The controls strip in its own coordinates, in YouTube's order: the seek rail across
+/// the top, then play, sound with its level and the time on the left, the fullscreen
+/// door on the right. Drawing and hit testing both read it.
+pub struct ControlsLayout {
+    pub seek: LogicalRect,
+    pub play: LogicalRect,
+    pub sound: LogicalRect,
+    /// The level slider fully open; it slides out of `sound` while the pointer rests there.
+    pub volume: LogicalRect,
+    pub time: LogicalRect,
+    pub fullscreen: LogicalRect,
 }
 
-pub fn fullscreen_volume_rail(width: u32, height: u32) -> LogicalRect {
-    let width = width as f32;
-    let height = height as f32;
-    rect(204.0, height - 34.0, width.min(334.0), height - 28.0)
+pub fn controls_layout(width: f32) -> ControlsLayout {
+    let row_top = PLAYER_CONTROLS_HEIGHT - 44.0;
+    let row_bottom = PLAYER_CONTROLS_HEIGHT - 8.0;
+    let mut x = CONTROLS_INSET;
+    let mut button = || {
+        let area = rect(x, row_top, x + 32.0, row_bottom);
+        x += 36.0;
+        area
+    };
+    let play = button();
+    let sound = button();
+    let center = (row_top + row_bottom) / 2.0;
+    ControlsLayout {
+        seek: rect(CONTROLS_INSET, 32.0, width - CONTROLS_INSET, 36.0),
+        play,
+        sound,
+        volume: rect(x + 2.0, center - 2.0, x + 74.0, center + 2.0),
+        time: rect(x + 88.0, row_top, x + 248.0, row_bottom),
+        fullscreen: rect(
+            width - CONTROLS_INSET - 32.0,
+            row_top,
+            width - CONTROLS_INSET,
+            row_bottom,
+        ),
+    }
 }
 
-pub fn settings_audio_gain_rail(
-    model: &UiModel,
-    width: u32,
-    _height: u32,
-    row: usize,
-) -> LogicalRect {
-    let left = sidebar_width(model.sidebar_collapsed) + CONTENT_PADDING;
+pub fn settings_audio_gain_rail(width: u32, _height: u32, row: usize) -> LogicalRect {
+    let left = SIDEBAR_WIDTH + CONTENT_PADDING;
     let right = width as f32 - CONTENT_PADDING;
     settings_slider_track(settings_line_rect(left, right, content_top(), row))
 }
@@ -521,10 +513,12 @@ pub struct Renderer {
     hover_style: HoverStyle,
     hover_strength: f32,
     write_factory: IDWriteFactory,
-    target: Option<ID2D1HwndRenderTarget>,
+    target: Option<ID2D1RenderTarget>,
+    /// The controls strip paints into a GDI layer through this target, with alpha.
+    layer_target: Option<(ID2D1DCRenderTarget, u32)>,
+    layer: Option<Layer>,
     page_title: IDWriteTextFormat,
     section: IDWriteTextFormat,
-    brand: IDWriteTextFormat,
     heading: IDWriteTextFormat,
     heading_center: IDWriteTextFormat,
     caption: IDWriteTextFormat,
@@ -537,12 +531,10 @@ pub struct Renderer {
     body_center: IDWriteTextFormat,
     body_wrap: IDWriteTextFormat,
     button: IDWriteTextFormat,
-    button_leading: IDWriteTextFormat,
     hits: Vec<HitRegion>,
     wic_factory: IWICImagingFactory,
     thumbnails: HashMap<PathBuf, ID2D1Bitmap>,
     app_icon: Option<ID2D1Bitmap>,
-    ghost: Option<ID2D1Bitmap>,
     clip_durations: HashMap<PathBuf, Option<u64>>,
     thumbnail_order: VecDeque<PathBuf>,
     /// Thumbnails drawn in the frame being painted; eviction never takes these.
@@ -554,11 +546,13 @@ pub struct Renderer {
     hover_progress: f32,
     reduced_motion: bool,
     navigation_motion: Option<crate::motion::Motion>,
-    sidebar_motion: Option<crate::motion::Motion>,
     rail: f32,
     navigation_was_moving: bool,
     hover_started: Instant,
     toggle_motions: HashMap<&'static str, crate::motion::Motion>,
+    volume_motion: Option<crate::motion::Motion>,
+    /// The rail being dragged; it keeps its lit look and the level its slider while the pointer strays off.
+    held: Option<Action>,
 }
 
 impl Renderer {
@@ -582,13 +576,6 @@ impl Renderer {
             &write_factory,
             w!("Segoe UI Variable Display"),
             14.0,
-            true,
-            false,
-        )?;
-        let brand = text_format(
-            &write_factory,
-            w!("Segoe UI Variable Display"),
-            14.5,
             true,
             false,
         )?;
@@ -673,13 +660,6 @@ impl Renderer {
             true,
             true,
         )?;
-        let button_leading = text_format(
-            &write_factory,
-            w!("Segoe UI Variable Text"),
-            12.5,
-            true,
-            false,
-        )?;
         let round_stroke = unsafe {
             d2d_factory.CreateStrokeStyle(
                 &D2D1_STROKE_STYLE_PROPERTIES {
@@ -717,9 +697,10 @@ impl Renderer {
             hover_strength: 1.0,
             write_factory,
             target: None,
+            layer_target: None,
+            layer: None,
             page_title,
             section,
-            brand,
             heading,
             heading_center,
             caption,
@@ -732,12 +713,10 @@ impl Renderer {
             body_center,
             body_wrap,
             button,
-            button_leading,
             hits: Vec::new(),
             wic_factory,
             thumbnails: HashMap::new(),
             app_icon: None,
-            ghost: None,
             clip_durations: HashMap::new(),
             thumbnail_order: VecDeque::new(),
             painted: HashSet::new(),
@@ -748,11 +727,12 @@ impl Renderer {
             hover_progress: 0.0,
             reduced_motion: motion_setting_available && animations_enabled == 0,
             navigation_motion: None,
-            sidebar_motion: None,
             rail: SIDEBAR_WIDTH,
             navigation_was_moving: false,
             hover_started: Instant::now(),
             toggle_motions: HashMap::new(),
+            volume_motion: None,
+            held: None,
         })
     }
 
@@ -763,6 +743,7 @@ impl Renderer {
         let resize_failed = self
             .target
             .as_ref()
+            .and_then(|target| target.cast::<ID2D1HwndRenderTarget>().ok())
             .is_some_and(|target| unsafe { target.Resize(&D2D_SIZE_U { width, height }) }.is_err());
         if resize_failed {
             self.target = None;
@@ -784,7 +765,6 @@ impl Renderer {
 
     pub fn release_cached_images(&mut self) {
         self.app_icon = None;
-        self.ghost = None;
         self.thumbnails.clear();
         self.thumbnail_order.clear();
     }
@@ -846,6 +826,10 @@ impl Renderer {
 
     pub fn hovered(&self) -> Option<&Action> {
         self.hovered.as_ref()
+    }
+
+    pub fn hold(&mut self, held: Option<Action>) {
+        self.held = held;
     }
 
     pub fn is_animating(&self) -> bool {
@@ -920,33 +904,101 @@ impl Renderer {
         outcome
     }
 
-    pub fn paint_fullscreen_controls(
+    /// Paints the controls strip into its layered window with per-pixel alpha, so the
+    /// video shows through the shade under the controls.
+    pub fn paint_player_controls(
         &mut self,
         window: HWND,
         model: &UiModel,
         width: u32,
         height: u32,
-        picture: LogicalRect,
+        dpi: u32,
     ) -> Result<(), String> {
         self.apply_appearance(model);
-        self.ensure_target(window, width, height)?;
+        // the strip stands on video, so it keeps the dark ink in every theme
+        self.palette = palette_for(Theme::Dark);
         self.hits.clear();
         self.painted.clear();
-        let target = self.target.as_ref().expect("render target exists").clone();
+        let scale = dpi as f32 / 96.0;
+        let pixels = (
+            (width as f32 * scale).round().max(1.0) as i32,
+            (height as f32 * scale).round().max(1.0) as i32,
+        );
+        let target = self.ensure_layer_target(dpi)?;
+        let layer = match &self.layer {
+            Some(layer) if layer.size() == pixels => layer,
+            _ => self.layer.insert(Layer::new(pixels.0, pixels.1)?),
+        };
+        let dc = layer.dc();
+        let bounds = RECT {
+            left: 0,
+            top: 0,
+            right: pixels.0,
+            bottom: pixels.1,
+        };
+        unsafe { target.BindDC(dc, &bounds) }.map_err(|error| error.to_string())?;
         unsafe {
             target.BeginDraw();
-            target.Clear(Some(&color(self.palette.canvas)));
+            target.Clear(Some(&D2D1_COLOR_F::default()));
         }
-        let drawn = self.render_fullscreen_controls(model, width, height, picture);
+        let drawn = self.render_player_controls(model, width as f32, height as f32);
         let ended = unsafe { target.EndDraw(None, None) }.map_err(|error| error.to_string());
-        let outcome = drawn.and(ended);
-        if outcome.is_err() {
+        let shown = drawn.and(ended).and_then(|()| {
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            unsafe {
+                UpdateLayeredWindow(
+                    window,
+                    None,
+                    None,
+                    Some(&SIZE {
+                        cx: pixels.0,
+                        cy: pixels.1,
+                    }),
+                    Some(dc),
+                    Some(&POINT::default()),
+                    COLORREF(0),
+                    Some(&blend),
+                    ULW_ALPHA,
+                )
+            }
+            .map_err(|error| error.to_string())
+        });
+        if shown.is_err() {
             self.discard_target();
             self.consecutive_failures = self.consecutive_failures.saturating_add(1);
         } else {
             self.consecutive_failures = 0;
         }
-        outcome
+        shown
+    }
+
+    fn ensure_layer_target(&mut self, dpi: u32) -> Result<ID2D1DCRenderTarget, String> {
+        if let Some((target, cached)) = &self.layer_target
+            && *cached == dpi
+        {
+            return Ok(target.clone());
+        }
+        let properties = D2D1_RENDER_TARGET_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: dpi as f32,
+            dpiY: dpi as f32,
+            ..Default::default()
+        };
+        let target = unsafe { self.d2d_factory.CreateDCRenderTarget(&properties) }
+            .map_err(|error| error.to_string())?;
+        // ClearType needs an opaque ground; over a clear layer it leaves colour fringes
+        unsafe { target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE) };
+        self.target = Some(target.cast().map_err(|error| error.to_string())?);
+        self.layer_target = Some((target.clone(), dpi));
+        Ok(target)
     }
 
     pub fn wants_recovery_repaint(&self) -> bool {
@@ -1021,6 +1073,8 @@ impl Renderer {
 
     fn discard_target(&mut self) {
         self.target = None;
+        self.layer_target = None;
+        self.layer = None;
         self.release_cached_images();
         self.unavailable_thumbnails.clear();
     }
@@ -1035,11 +1089,10 @@ impl Renderer {
         if fullscreen && model.page == Page::Player {
             // the video is a disabled child, so its clicks land here and pause or play
             self.hits.push(HitRegion {
-                rect: rect(0.0, FULLSCREEN_HEADER_HEIGHT, width as f32, height as f32),
+                rect: rect(0.0, 0.0, width as f32, height as f32),
                 action: Action::PlayPause,
             });
-            self.render_fullscreen_header(width as f32)?;
-            return Ok(());
+            return self.fill(rect(0.0, 0.0, width as f32, height as f32), 0x000000, 0.0);
         }
         self.render_shell(model, width as f32, height as f32)?;
         if model.settings_menu.is_some() {
@@ -1133,74 +1186,40 @@ impl Renderer {
         Ok(())
     }
 
-    fn render_fullscreen_header(&mut self, width: f32) -> Result<(), String> {
-        self.fill(
-            rect(0.0, 0.0, width, FULLSCREEN_HEADER_HEIGHT),
-            0x000000,
-            0.0,
-        )?;
-        let back_width = self.measure(self.strings.back_to_preview, &self.button) + 48.0;
-        let back = rect(18.0, 22.0, 18.0 + back_width, 52.0);
-        self.pill(
-            back,
-            self.palette.surface,
-            "",
-            self.palette.primary,
-            Some(Action::ToggleFullscreen),
-        )?;
-        self.glyph(
-            Glyph::ChevronLeft,
-            rect(
-                back.left + 10.0,
-                back.top + 8.0,
-                back.left + 24.0,
-                back.bottom - 8.0,
+    /// The strip over the foot of the video: a shade from clear to dark, the seek rail,
+    /// then YouTube's row of play, clip arrows, sound with its level and the time, the
+    /// fullscreen door at the right.
+    fn render_player_controls(
+        &mut self,
+        model: &UiModel,
+        width: f32,
+        height: f32,
+    ) -> Result<(), String> {
+        self.shade(rect(0.0, 0.0, width, height))?;
+        let layout = controls_layout(width);
+        let seek = Action::DragPlayerSeek;
+        let lit = if self.is_hovered(&seek) || self.held.as_ref() == Some(&seek) {
+            self.hover_progress
+        } else {
+            0.0
+        };
+        let progress = if model.player_duration_seconds > 0.0 {
+            (model.player_position_seconds / model.player_duration_seconds) as f32
+        } else {
+            0.0
+        };
+        self.bar(layout.seek, progress, 3.0 + 2.0 * lit, lit)?;
+        self.hits.push(HitRegion {
+            rect: rect(
+                layout.seek.left - 6.0,
+                layout.seek.top - 12.0,
+                layout.seek.right + 6.0,
+                layout.seek.bottom + 12.0,
             ),
-            self.palette.primary,
-        )?;
-        self.text(
-            self.strings.back_to_preview,
-            rect(back.left + 30.0, back.top, back.right - 12.0, back.bottom),
-            &self.button_leading.clone(),
-            self.palette.primary,
-        )?;
-        let hint_width = self.measure(self.strings.original_size_hint, &self.button) + 28.0;
-        self.pill(
-            rect(width - 18.0 - hint_width, 22.0, width - 18.0, 52.0),
-            self.palette.surface,
-            self.strings.original_size_hint,
-            self.palette.primary,
-            Some(Action::ToggleFullscreen),
-        )
-    }
-
-    fn render_fullscreen_controls(
-        &mut self,
-        model: &UiModel,
-        width: u32,
-        height: u32,
-        picture: LogicalRect,
-    ) -> Result<(), String> {
-        let width = width as f32;
-        let height = height as f32;
-        self.fill(rect(0.0, 0.0, width, height), 0x000000, 0.0)?;
-        self.playback_row(model, picture.left, picture.right, height / 2.0, true)
-    }
-
-    /// Play at the picture's left edge, the fullscreen door at its right edge, time
-    /// and seeking between; the same row under the preview and in fullscreen.
-    fn playback_row(
-        &mut self,
-        model: &UiModel,
-        left: f32,
-        right: f32,
-        center: f32,
-        fullscreen: bool,
-    ) -> Result<(), String> {
-        // floating glyphs are 20 px wide and centred in their area, so an area
-        // centred 10 px in from an edge puts the glyph flush with it
+            action: seek,
+        });
         self.floating_glyph(
-            rect(left - 6.0, center - 18.0, left + 26.0, center + 18.0),
+            layout.play,
             if model.player_playing {
                 Glyph::Pause
             } else {
@@ -1209,56 +1228,305 @@ impl Renderer {
             self.palette.primary,
             Some(Action::PlayPause),
         )?;
+        self.floating_glyph(
+            layout.sound,
+            if model.player_volume_percent == 0 {
+                Glyph::Muted
+            } else {
+                Glyph::Audio
+            },
+            self.palette.primary,
+            Some(Action::ToggleMute),
+        )?;
+        self.volume_slider(model, layout.volume)?;
         self.text(
             &format!(
                 "{} / {}",
                 format_player_time(model.player_position_seconds),
                 format_player_time(model.player_duration_seconds)
             ),
-            rect(
-                left + 34.0,
-                center - 18.0,
-                left + PLAYER_RAIL_LEFT - 8.0,
-                center + 18.0,
+            layout.time,
+            &self.small.clone(),
+            self.palette.secondary,
+        )?;
+        self.floating_glyph(
+            layout.fullscreen,
+            Glyph::Fullscreen,
+            self.palette.primary,
+            Some(Action::ToggleFullscreen),
+        )
+    }
+
+    /// Under the editor's video: play and the time on the left, the kept range's times
+    /// on the right, then the clip as a film strip with the range framed by its handles
+    /// and the playhead through it.
+    fn render_editor_strip(&mut self, model: &UiModel, stage: LogicalRect) -> Result<(), String> {
+        let Some(clip) = model.active_clip() else {
+            return Ok(());
+        };
+        let row = stage.bottom + 24.0;
+        self.floating_glyph(
+            rect(stage.left - 6.0, row - 18.0, stage.left + 26.0, row + 18.0),
+            if model.player_playing {
+                Glyph::Pause
+            } else {
+                Glyph::Play
+            },
+            self.palette.primary,
+            Some(Action::PlayPause),
+        )?;
+        let middle = (stage.left + stage.right) / 2.0;
+        self.text(
+            &format!(
+                "{} / {}",
+                format_player_time(model.player_position_seconds),
+                format_player_time(model.player_duration_seconds)
             ),
+            rect(stage.left + 34.0, row - 18.0, middle, row + 18.0),
             &self.small.clone(),
             self.palette.muted,
         )?;
-        let rail = playback_rail(left, right, center, fullscreen);
-        let seek = Action::DragPlayerSeek;
-        let hovered = self.is_hovered(&seek);
-        self.draw_progress_rail(model, rail, hovered)?;
+        self.text(
+            &format!(
+                "{} – {}   {} {}",
+                format_editor_time(model.editor_start),
+                format_editor_time(model.editor_end),
+                self.strings.field_length,
+                format_editor_time(model.editor_selected_duration())
+            ),
+            rect(middle, row - 18.0, stage.right, row + 18.0),
+            &self.small_right.clone(),
+            self.palette.muted,
+        )?;
+        let track = editor_track(stage);
+        self.film_strip(&clip.path, track)?;
+        let duration = model
+            .editor_timing
+            .as_ref()
+            .map_or(0.0, |timing| timing.duration.as_secs_f64());
+        if duration <= 0.0 {
+            return Ok(());
+        }
+        let x_at = |seconds: f64| {
+            track.left + (track.right - track.left) * (seconds / duration).clamp(0.0, 1.0) as f32
+        };
+        let start_x = x_at(model.editor_start.as_secs_f64());
+        let end_x = x_at(model.editor_end.as_secs_f64());
+        let playhead_x = x_at(model.player_position_seconds);
+        // what the cut drops goes dark
+        self.fill_alpha(
+            rect(track.left, track.top, start_x, track.bottom),
+            0x000000,
+            0.6,
+            0.0,
+        )?;
+        self.fill_alpha(
+            rect(end_x, track.top, track.right, track.bottom),
+            0x000000,
+            0.6,
+            0.0,
+        )?;
+        self.hits.push(HitRegion {
+            rect: rect(track.left, track.top - 8.0, track.right, track.bottom + 8.0),
+            action: Action::DragEditorPlayhead,
+        });
+        const HANDLE: f32 = 10.0;
+        const BAR: f32 = 3.0;
+        let ink = self.palette.primary;
+        self.fill(rect(start_x, track.top - BAR, end_x, track.top), ink, 0.0)?;
+        self.fill(
+            rect(start_x, track.bottom, end_x, track.bottom + BAR),
+            ink,
+            0.0,
+        )?;
+        let center = (track.top + track.bottom) / 2.0;
+        for (handle, action) in [
+            (
+                rect(
+                    start_x - HANDLE,
+                    track.top - BAR,
+                    start_x,
+                    track.bottom + BAR,
+                ),
+                Action::DragEditorStart,
+            ),
+            (
+                rect(end_x, track.top - BAR, end_x + HANDLE, track.bottom + BAR),
+                Action::DragEditorEnd,
+            ),
+        ] {
+            let lit = if self.is_hovered(&action) {
+                mix(ink, self.palette.secondary, 0.35)
+            } else {
+                ink
+            };
+            self.fill(handle, lit, 3.0)?;
+            let grip = (handle.left + handle.right) / 2.0;
+            self.fill(
+                rect(grip - 1.0, center - 9.0, grip + 1.0, center + 9.0),
+                self.palette.surface,
+                1.0,
+            )?;
+            self.hits.push(HitRegion {
+                rect: rect(
+                    handle.left - 6.0,
+                    handle.top - 6.0,
+                    handle.right + 6.0,
+                    handle.bottom + 6.0,
+                ),
+                action,
+            });
+        }
+        self.fill(
+            rect(
+                playhead_x - 1.0,
+                track.top - 8.0,
+                playhead_x + 1.0,
+                track.bottom + 8.0,
+            ),
+            ink,
+            1.0,
+        )
+    }
+
+    /// The clip across the track; the shell's one thumbnail stands in for every frame.
+    fn film_strip(&mut self, path: &Path, track: LogicalRect) -> Result<(), String> {
+        self.push_clip(track)?;
+        self.fill(track, 0x000000, 0.0)?;
+        let tile_width = (track.bottom - track.top) * 16.0 / 9.0;
+        let tiles = ((track.right - track.left) / tile_width).ceil().max(1.0) as usize;
+        let mut drawn = Ok(());
+        for tile in 0..tiles {
+            let left = track.left + tile as f32 * tile_width;
+            let frame = rect(left, track.top, left + tile_width, track.bottom);
+            if let Err(error) = self.draw_thumbnail(path, frame, 0.0) {
+                drawn = Err(error);
+                break;
+            }
+        }
+        self.pop_clip();
+        drawn.map(|_| ())
+    }
+
+    /// The level slides out of the sound door while the pointer rests on either, as
+    /// on YouTube, and stays while it is dragged.
+    fn volume_slider(&mut self, model: &UiModel, open: LogicalRect) -> Result<(), String> {
+        let volume = Action::DragPlayerVolume;
+        let wanted = self.held.as_ref() == Some(&volume)
+            || self.is_hovered(&Action::ToggleMute)
+            || self.is_hovered(&volume);
+        let now = Instant::now();
+        let reduced = self.reduced_motion;
+        let motion = self.volume_motion.get_or_insert_with(|| {
+            crate::motion::Motion::with_curve(0.0, crate::motion::Curve::Glide)
+        });
+        motion.retarget(if wanted { 1.0 } else { 0.0 }, now, reduced);
+        let opening = motion.value(now).clamp(0.0, 1.0);
+        self.navigation_was_moving |= motion.active(now);
+        if opening < 0.02 {
+            return Ok(());
+        }
+        let rail = rect(
+            open.left,
+            open.top,
+            open.left + (open.right - open.left) * opening,
+            open.bottom,
+        );
+        self.bar(
+            rail,
+            f32::from(model.player_volume_percent) / 100.0,
+            3.0,
+            0.85,
+        )?;
         self.hits.push(HitRegion {
             rect: rect(
-                rail.left - 6.0,
-                center - 16.0,
-                rail.right + 6.0,
-                center + 16.0,
+                rail.left - 8.0,
+                rail.top - 14.0,
+                rail.right + 8.0,
+                rail.bottom + 14.0,
             ),
-            action: seek,
+            action: volume,
         });
-        if fullscreen {
-            self.floating_glyph(
-                rect(right - 62.0, center - 18.0, right - 30.0, center + 18.0),
-                if model.player_volume_percent == 0 {
-                    Glyph::Muted
-                } else {
-                    Glyph::Audio
-                },
-                self.palette.primary,
-                Some(Action::ToggleMute),
+        Ok(())
+    }
+
+    /// YouTube's bar: a thin white track at 20 %, the played part in white, and a knob
+    /// that grows out of it while the pointer is on the rail.
+    fn bar(
+        &self,
+        rail: LogicalRect,
+        fraction: f32,
+        thickness: f32,
+        knob: f32,
+    ) -> Result<(), String> {
+        let center = (rail.top + rail.bottom) / 2.0;
+        let track = rect(
+            rail.left,
+            center - thickness / 2.0,
+            rail.right,
+            center + thickness / 2.0,
+        );
+        self.fill_alpha(track, 0xffffff, 0.2, thickness / 2.0)?;
+        let x = rail.left + (rail.right - rail.left) * fraction.clamp(0.0, 1.0);
+        if x > track.left {
+            self.fill(
+                rect(track.left, track.top, x, track.bottom),
+                0xffffff,
+                thickness / 2.0,
             )?;
         }
-        self.floating_glyph(
-            rect(right - 26.0, center - 18.0, right + 6.0, center + 18.0),
-            Glyph::Fullscreen,
-            if fullscreen {
-                self.palette.primary
-            } else {
-                self.palette.muted
+        let radius = 6.5 * knob.clamp(0.0, 1.0);
+        if radius > 0.5 {
+            self.fill(
+                rect(x - radius, center - radius, x + radius, center + radius),
+                0xffffff,
+                radius,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// A vertical shade from clear to dark: the ground the controls stand on over video.
+    fn shade(&self, area: LogicalRect) -> Result<(), String> {
+        let target = self.target.as_ref().expect("render target exists");
+        let stops = [
+            D2D1_GRADIENT_STOP {
+                position: 0.0,
+                color: D2D1_COLOR_F::default(),
             },
-            Some(Action::ToggleFullscreen),
-        )
+            D2D1_GRADIENT_STOP {
+                position: 1.0,
+                color: D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.72,
+                },
+            },
+        ];
+        let collection = unsafe {
+            target.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
+        }
+        .map_err(|error| error.to_string())?;
+        let brush = unsafe {
+            target.CreateLinearGradientBrush(
+                &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                    startPoint: Vector2 {
+                        X: area.left,
+                        Y: area.top,
+                    },
+                    endPoint: Vector2 {
+                        X: area.left,
+                        Y: area.bottom,
+                    },
+                },
+                None,
+                &collection,
+            )
+        }
+        .map_err(|error| error.to_string())?;
+        unsafe { target.FillRectangle(&area.d2d(), &brush) };
+        Ok(())
     }
 
     fn ensure_target(&mut self, window: HWND, width: u32, height: u32) -> Result<(), String> {
@@ -1271,26 +1539,17 @@ impl Renderer {
             pixelSize: D2D_SIZE_U { width, height },
             ..Default::default()
         };
-        self.target = Some(
-            unsafe {
-                self.d2d_factory
-                    .CreateHwndRenderTarget(&properties, &window_properties)
-            }
-            .map_err(|error| error.to_string())?,
-        );
+        let target = unsafe {
+            self.d2d_factory
+                .CreateHwndRenderTarget(&properties, &window_properties)
+        }
+        .map_err(|error| error.to_string())?;
+        self.target = Some(target.cast().map_err(|error| error.to_string())?);
         Ok(())
     }
 
     fn render_shell(&mut self, model: &UiModel, width: f32, height: f32) -> Result<(), String> {
-        let target = sidebar_width(model.sidebar_collapsed);
-        let now = Instant::now();
-        let reduced = self.reduced_motion;
-        let motion = self.sidebar_motion.get_or_insert_with(|| {
-            crate::motion::Motion::with_curve(target, crate::motion::Curve::Glide)
-        });
-        motion.retarget(target, now, reduced);
-        self.rail = motion.value(now);
-        self.navigation_was_moving |= motion.active(now);
+        self.rail = SIDEBAR_WIDTH;
         self.render_sidebar(model, height)?;
         let stage = rect(
             self.rail,
@@ -1308,12 +1567,16 @@ impl Renderer {
         // Pages take their final layout at once and slide with the rail as one piece,
         // so the grid never reflows mid-fold; preview and editor stay put because
         // their video is a child window that already sits at the final spot.
-        let left = target + CONTENT_PADDING;
+        let left = SIDEBAR_WIDTH + CONTENT_PADDING;
         let right = width - CONTENT_PADDING;
         let chrome = page_has_chrome(model.page);
         let top = if chrome { content_top() } else { 0.0 };
         let bottom = content_bottom(height, chrome);
-        let shift = if chrome { self.rail - target } else { 0.0 };
+        let shift = if chrome {
+            self.rail - SIDEBAR_WIDTH
+        } else {
+            0.0
+        };
         self.push_clip(stage)?;
         if let Some(render_target) = &self.target {
             unsafe {
@@ -1347,90 +1610,42 @@ impl Renderer {
 
     fn render_sidebar(&mut self, model: &UiModel, height: f32) -> Result<(), String> {
         let rail = self.rail;
-        // 0 while collapsed, 1 while expanded; labels fade with it while the edge clips them
-        let reveal = self.sidebar_reveal();
         self.fill(rect(0.0, 0.0, rail, height), self.palette.rail, 0.0)?;
         self.push_clip(rect(0.0, 0.0, rail, height))?;
-        let painted = self.render_sidebar_content(model, height, rail, reveal);
+        let painted = self.render_sidebar_content(model, height, rail);
         self.pop_clip();
         painted
     }
 
-    fn sidebar_reveal(&self) -> f32 {
-        ((self.rail - SIDEBAR_COLLAPSED_WIDTH) / (SIDEBAR_WIDTH - SIDEBAR_COLLAPSED_WIDTH))
-            .clamp(0.0, 1.0)
-    }
-
+    /// The rail: the ghost at the top leads home, icons for the destinations below it,
+    /// the replay dot and record button at the foot, Settings last.
     fn render_sidebar_content(
         &mut self,
         model: &UiModel,
         height: f32,
         rail: f32,
-        reveal: f32,
     ) -> Result<(), String> {
-        // the door keeps one spot in both states: centred in the collapsed rail
-        self.door(
-            rect(
-                SIDEBAR_COLLAPSED_WIDTH / 2.0 - 13.0,
-                14.0,
-                SIDEBAR_COLLAPSED_WIDTH / 2.0 + 13.0,
-                40.0,
+        // the app icon rather than the bare ghost, which the light themes would swallow
+        let logo = rect(rail / 2.0 - 12.0, 15.0, rail / 2.0 + 12.0, 39.0);
+        self.draw_app_icon(logo)?;
+        self.hits.push(HitRegion {
+            rect: rect(
+                logo.left - 8.0,
+                logo.top - 8.0,
+                logo.right + 8.0,
+                logo.bottom + 8.0,
             ),
-            Glyph::Sidebar,
-            false,
-            Action::ToggleSidebar,
-        )?;
-        if reveal > 0.0 {
-            // lowercase without ascenders sits low in its line box, so the word rises 2 px
-            // to share the door's centre; it starts where the row labels start
-            // the ghost takes the label column, the word follows at the row gap, both
-            // centred on the door (lowercase sits low, so the word rises 2 px)
-            let ghost = rect(
-                SIDEBAR_ICON_LEFT + 26.0,
-                17.0,
-                SIDEBAR_ICON_LEFT + 46.0,
-                37.0,
-            );
-            if self.ghost.is_none() {
-                self.ghost = self.load_ghost().ok();
-            }
-            if let (Some(target), Some(bitmap)) = (self.target.as_ref(), self.ghost.as_ref()) {
-                unsafe {
-                    target.DrawBitmap(
-                        bitmap,
-                        Some(&ghost.d2d()),
-                        reveal,
-                        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-                        None,
-                    );
-                }
-            }
-            let brand = rect(ghost.right + 7.0, 12.0, rail - 12.0, 38.0);
-            self.text(
-                "rewa",
-                brand,
-                &self.brand.clone(),
-                mix(self.palette.rail, self.palette.primary, reveal),
-            )?;
-            let word = self.measure("rewa", &self.brand);
-            self.hits.push(HitRegion {
-                rect: rect(ghost.left - 4.0, 14.0, brand.left + word + 4.0, 40.0),
-                action: Action::Home,
-            });
-        }
+            action: Action::Home,
+        });
 
         let navigation = [
-            (Some(Page::Library), Glyph::Library, self.strings.clips),
-            (
-                Some(Page::Collections),
-                Glyph::Collections,
-                self.strings.collections,
-            ),
-            (None, Glyph::Folder, self.strings.open_folder),
+            (Some(Page::Library), Glyph::Library),
+            (Some(Page::Collections), Glyph::Collections),
+            (None, Glyph::Folder),
         ];
         let settings_top = height - 14.0 - NAVIGATION_HEIGHT;
         // The selection pill travels between destinations on the glide spring;
-        // labels and hit regions stay put, also while a move is interrupted.
+        // icons and hit regions stay put, also while a move is interrupted.
         let selected_page = if matches!(model.page, Page::Player | Page::Editor) {
             model.previous_page
         } else {
@@ -1458,13 +1673,12 @@ impl Renderer {
             self.palette.surface_raised,
             RADIUS_SMALL + 1.0,
         )?;
-        for (offset, (page, glyph, label)) in navigation.iter().enumerate() {
+        for (offset, (page, glyph)) in navigation.iter().enumerate() {
             let active = page.is_some_and(|page| selected_page == page);
             let action = page.map_or(Action::OpenClipsFolder, Action::Navigate);
             self.sidebar_item(
                 NAVIGATION_TOP + offset as f32 * NAVIGATION_PITCH,
                 *glyph,
-                label,
                 active,
                 action,
             )?;
@@ -1474,7 +1688,6 @@ impl Renderer {
         self.sidebar_item(
             settings_top,
             Glyph::Settings,
-            self.strings.settings,
             model.page == Page::Settings,
             Action::Navigate(Page::Settings),
         )
@@ -1484,11 +1697,9 @@ impl Renderer {
         &mut self,
         top: f32,
         glyph: Glyph,
-        label: &str,
         active: bool,
         action: Action,
     ) -> Result<(), String> {
-        let reveal = self.sidebar_reveal();
         let area = rect(
             SIDEBAR_ROW_INSET,
             top,
@@ -1512,109 +1723,33 @@ impl Renderer {
                 },
             )
         };
-        self.glyph(
-            glyph,
-            rect(
-                SIDEBAR_ICON_LEFT,
-                area.top + 7.0,
-                SIDEBAR_ICON_LEFT + 16.0,
-                area.bottom - 7.0,
-            ),
-            tone,
-        )?;
-        if reveal > 0.0 {
-            self.text(
-                label,
-                rect(
-                    SIDEBAR_ICON_LEFT + 26.0,
-                    area.top,
-                    area.right - 8.0,
-                    area.bottom,
-                ),
-                &self.body.clone(),
-                mix(self.palette.rail, tone, reveal),
-            )?;
-        }
+        self.glyph(glyph, sidebar_icon(area), tone)?;
         self.hits.push(HitRegion { rect: area, action });
         Ok(())
     }
 
-    /// Replay state and the save action live at the foot of the sidebar, so every
-    /// page can save without a toolbar; the state row opens the capture popover.
     fn render_replay_block(&mut self, model: &UiModel, bottom: f32) -> Result<(), String> {
         let rail = self.rail;
-        let reveal = self.sidebar_reveal();
         let live = model.daemon.is_recording();
         let save = rect(
             SIDEBAR_ROW_INSET,
-            bottom - 30.0,
+            bottom - NAVIGATION_HEIGHT,
             rail - SIDEBAR_ROW_INSET,
             bottom,
         );
         let status = rect(
             SIDEBAR_ROW_INSET,
-            save.top - 44.0,
+            save.top - 8.0 - NAVIGATION_HEIGHT,
             rail - SIDEBAR_ROW_INSET,
             save.top - 8.0,
         );
         let status_action = Action::ToggleCapturePanel;
-        let status_hovered = self.is_hovered(&status_action);
         if model.capture_panel_open {
             self.tint(status, 0.07, RADIUS_SMALL + 1.0)?;
-        } else if status_hovered {
+        } else if self.is_hovered(&status_action) {
             self.tint(status, 0.06 * self.hover_amount(1.0), RADIUS_SMALL + 1.0)?;
         }
-        self.status_dot(SIDEBAR_COLLAPSED_WIDTH / 2.0, status.top + 18.0, live)?;
-        if reveal > 0.0 {
-            let fade = |renderer: &Self, tone: u32| mix(renderer.palette.rail, tone, reveal);
-            self.text(
-                model.daemon.toolbar_headline(self.strings),
-                rect(
-                    SIDEBAR_ICON_LEFT + 26.0,
-                    status.top + 3.0,
-                    status.right - 28.0,
-                    status.top + 22.0,
-                ),
-                &self.body.clone(),
-                fade(self, self.palette.primary),
-            )?;
-            let seconds = model
-                .daemon
-                .buffered_seconds
-                .min(model.config.capture.duration_seconds);
-            self.text(
-                &self.strings.buffered_seconds(seconds),
-                rect(
-                    SIDEBAR_ICON_LEFT + 26.0,
-                    status.top + 20.0,
-                    status.right - 28.0,
-                    status.bottom - 2.0,
-                ),
-                &self.small.clone(),
-                fade(self, self.palette.muted),
-            )?;
-            self.glyph(
-                if model.capture_panel_open {
-                    Glyph::ChevronDown
-                } else {
-                    Glyph::ChevronRight
-                },
-                rect(
-                    status.right - 22.0,
-                    status.top + 12.0,
-                    status.right - 10.0,
-                    status.bottom - 12.0,
-                ),
-                fade(
-                    self,
-                    if status_hovered || model.capture_panel_open {
-                        self.palette.secondary
-                    } else {
-                        self.palette.muted
-                    },
-                ),
-            )?;
-        }
+        self.status_dot(rail / 2.0, (status.top + status.bottom) / 2.0, live)?;
         self.hits.push(HitRegion {
             rect: status,
             action: status_action,
@@ -1640,43 +1775,13 @@ impl Renderer {
         } else {
             self.palette.accent_text
         };
-        let ground = if model.replay_pending {
-            self.palette.rail
-        } else {
-            self.palette.accent
-        };
-        // the record mark holds the collapsed button, the words take over as it widens
-        if reveal < 1.0 {
-            self.glyph(
-                Glyph::Record,
-                rect(
-                    SIDEBAR_ICON_LEFT,
-                    save.top + 7.0,
-                    SIDEBAR_ICON_LEFT + 16.0,
-                    save.bottom - 7.0,
-                ),
-                mix(ground, ink, 1.0 - reveal),
-            )?;
-        }
-        if reveal > 0.0 {
-            self.text(
-                if model.replay_pending {
-                    self.strings.saving
-                } else {
-                    self.strings.save_clip
-                },
-                save,
-                &self.button.clone(),
-                mix(ground, ink, reveal),
-            )?;
-        }
+        self.glyph(Glyph::Record, sidebar_icon(save), ink)?;
         if !model.replay_pending {
             self.hits.push(HitRegion { rect: save, action });
         }
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     /// Replay state and the save action live at the foot of the sidebar, so every
     /// page can save without a toolbar; the state row opens the capture popover.
     fn render_capture_panel(&mut self, model: &UiModel, height: f32) -> Result<(), String> {
@@ -1684,11 +1789,7 @@ impl Renderer {
         let rows = 4.0;
         let panel_height =
             16.0 + 40.0 + rows * CAPTURE_ROW_HEIGHT + 17.0 + 3.0 * CAPTURE_ROW_HEIGHT + 10.0;
-        let (left, bottom) = if model.sidebar_collapsed {
-            (rail + 8.0, height - 14.0 - NAVIGATION_HEIGHT - 12.0)
-        } else {
-            (10.0, height - 14.0 - NAVIGATION_HEIGHT - 12.0 - 30.0 - 52.0)
-        };
+        let (left, bottom) = (rail + 8.0, height - 14.0 - NAVIGATION_HEIGHT - 12.0);
         let panel = rect(
             left,
             (bottom - panel_height).max(12.0),
@@ -2362,7 +2463,7 @@ impl Renderer {
             let scroll = model.library_scroll.clamp(0.0, overflow);
 
             self.push_clip(area)?;
-            let painted = self.render_clip_sections(model, &groups, &layout, area, scroll, today);
+            let painted = self.render_clip_sections(model, &groups, &layout, area, scroll);
             self.pop_clip();
             painted?;
 
@@ -2509,7 +2610,6 @@ impl Renderer {
         layout: &LibraryLayout,
         area: LogicalRect,
         scroll: f32,
-        today: crate::clock::Civil,
     ) -> Result<(), String> {
         for (section, group) in groups.iter().enumerate() {
             let header_top = area.top + layout.sections[section] - scroll;
@@ -2518,31 +2618,28 @@ impl Renderer {
                 break;
             }
             if layout.header > 0.0 && header_top + layout.header > area.top {
+                // the day reads like a journal entry, larger than a section caption
                 self.text(
                     &group.label,
-                    rect(area.left, header_top, area.left + 300.0, header_top + 26.0),
-                    &self.section.clone(),
+                    rect(area.left, header_top, area.left + 400.0, header_top + 28.0),
+                    &self.heading.clone(),
                     self.palette.primary,
                 )?;
             }
             for (position, index) in group.indices.iter().copied().enumerate() {
-                let row = position / layout.columns;
-                let column = position % layout.columns;
+                let (row, column, span) = clip_cell(layout, section, position);
                 let card_top = rows_top + row as f32 * layout.row_pitch;
                 if card_top > area.bottom {
                     break;
                 }
-                if card_top + layout.card_height < area.top {
+                let height = layout.card_height + (span - 1) as f32 * layout.row_pitch;
+                if card_top + height < area.top {
                     continue;
                 }
                 let card_left = area.left + column as f32 * (layout.card_width + layout.gap);
-                let card = rect(
-                    card_left,
-                    card_top,
-                    card_left + layout.card_width,
-                    card_top + layout.card_height,
-                );
-                self.clip_card(model, index, card, area, today)?;
+                let width = layout.card_width * span as f32 + layout.gap * (span - 1) as f32;
+                let card = rect(card_left, card_top, card_left + width, card_top + height);
+                self.clip_card(model, index, card, area)?;
             }
         }
         Ok(())
@@ -2554,7 +2651,6 @@ impl Renderer {
         index: usize,
         card: LogicalRect,
         viewport: LogicalRect,
-        today: crate::clock::Civil,
     ) -> Result<(), String> {
         let Some(clip) = model.clips.get(index) else {
             return Ok(());
@@ -2582,12 +2678,7 @@ impl Renderer {
             card.left,
             card.top,
             card.right,
-            card.bottom
-                - if compact {
-                    COMPACT_META_HEIGHT
-                } else {
-                    CLIP_META_HEIGHT
-                },
+            card.bottom - if compact { COMPACT_META_HEIGHT } else { 0.0 },
         );
         let preview = resting;
         if selected {
@@ -2702,17 +2793,51 @@ impl Renderer {
             )?;
         }
 
-        let text_top = resting.bottom + if compact { 6.0 } else { 9.0 };
-        let title_format = if compact {
-            self.caption.clone()
-        } else {
-            self.strong.clone()
-        };
+        if !compact {
+            // title and time live on the picture, no caption line under the card
+            let label = format!(
+                "{} · {}",
+                clip.title,
+                crate::clock::time_label(crate::clock::local(clip.modified))
+            );
+            let room = (preview.right - preview.left - 96.0).max(40.0);
+            let label_width = (self.measure(&label, &self.small_center) + 12.0).min(room);
+            let badge = rect(
+                preview.left + 8.0,
+                preview.bottom - 26.0,
+                preview.left + 8.0 + label_width,
+                preview.bottom - 8.0,
+            );
+            self.fill_alpha(badge, 0x000000, 0.55, 5.0)?;
+            self.text(
+                &self.shorten(&label, &self.small_center, label_width - 12.0),
+                badge,
+                &self.small_center.clone(),
+                0xffffff,
+            )?;
+            if hovered && !model.selection_mode {
+                self.overlay_button(
+                    rect(
+                        preview.left + 8.0,
+                        preview.top + 8.0,
+                        preview.left + 34.0,
+                        preview.top + 34.0,
+                    ),
+                    Glyph::More,
+                    menu,
+                    viewport,
+                )?;
+            }
+            return Ok(());
+        }
+
+        let text_top = resting.bottom + 6.0;
+        let title_format = self.caption.clone();
         let more = rect(
             card.right - 24.0,
             text_top - 2.0,
             card.right,
-            text_top + if compact { 18.0 } else { 22.0 },
+            text_top + 18.0,
         );
         let show_more = hovered && !model.selection_mode;
         let title_right = if show_more {
@@ -2722,36 +2847,10 @@ impl Renderer {
         };
         self.text(
             &self.shorten(&clip.title, &title_format, title_right - card.left),
-            rect(
-                card.left + 1.0,
-                text_top,
-                title_right,
-                text_top + if compact { 16.0 } else { 19.0 },
-            ),
+            rect(card.left + 1.0, text_top, title_right, text_top + 16.0),
             &title_format,
             self.palette.primary,
         )?;
-        if !compact {
-            self.text(
-                &format!(
-                    "{}  ·  {}",
-                    crate::clock::stamp_label(
-                        crate::clock::local(clip.modified),
-                        today,
-                        self.strings
-                    ),
-                    format_bytes(clip.size_bytes)
-                ),
-                rect(
-                    card.left + 1.0,
-                    text_top + 19.0,
-                    card.right,
-                    text_top + 37.0,
-                ),
-                &self.small.clone(),
-                self.palette.muted,
-            )?;
-        }
         if show_more {
             if self.is_hovered(&menu) {
                 self.tint(more, 0.08, RADIUS_SMALL)?;
@@ -3023,7 +3122,7 @@ impl Renderer {
             let overflow = (layout.height - viewport_height).max(0.0);
             let scroll = model.library_scroll.clamp(0.0, overflow);
             self.push_clip(area)?;
-            let painted = self.render_clip_sections(model, &groups, &layout, area, scroll, today);
+            let painted = self.render_clip_sections(model, &groups, &layout, area, scroll);
             self.pop_clip();
             painted?;
             if overflow > 0.0 {
@@ -3939,38 +4038,40 @@ impl Renderer {
         let stage = video_stage(left, right, height, model);
         // square like the child window on top of it; a window region cannot be antialiased
         self.fill(stage, 0x000000, 0.0)?;
+        // the controls strip floats over the foot of the video in its own window
         self.hits.push(HitRegion {
             rect: stage,
             action: Action::PlayPause,
         });
-        self.render_media_controls(model, stage, false)?;
+        // the clip arrows sit in the gutters beside the picture, where they used to
         let center = (stage.top + stage.bottom) / 2.0;
-        for (offset, glyph, action, area) in [
+        let size = ((stage.left - left) - 4.0).clamp(16.0, 26.0);
+        for (offset, glyph, action, x) in [
             (
                 -1,
                 Glyph::ChevronLeft,
                 Action::PreviousClip,
-                rect(
-                    stage.left - 42.0,
-                    center - 17.0,
-                    stage.left - 8.0,
-                    center + 17.0,
-                ),
+                (left + stage.left) / 2.0,
             ),
             (
                 1,
                 Glyph::ChevronRight,
                 Action::NextClip,
-                rect(
-                    stage.right + 8.0,
-                    center - 17.0,
-                    stage.right + 42.0,
-                    center + 17.0,
-                ),
+                (stage.right + right) / 2.0,
             ),
         ] {
             if model.adjacent_clip(offset).is_some() {
-                self.door(area, glyph, false, action)?;
+                self.door(
+                    rect(
+                        x - size / 2.0,
+                        center - size / 2.0,
+                        x + size / 2.0,
+                        center + size / 2.0,
+                    ),
+                    glyph,
+                    false,
+                    action,
+                )?;
             }
         }
         Ok(())
@@ -4032,63 +4133,6 @@ impl Renderer {
         )
     }
 
-    fn render_media_controls(
-        &mut self,
-        model: &UiModel,
-        stage: LogicalRect,
-        editor: bool,
-    ) -> Result<(), String> {
-        let center = stage.bottom + PLAYBACK_ROW_CENTER;
-        if !editor {
-            return self.playback_row(model, stage.left, stage.right, center, false);
-        }
-        // the storyboard below carries the editor's playhead
-        self.floating_glyph(
-            rect(
-                stage.left - 6.0,
-                center - 18.0,
-                stage.left + 26.0,
-                center + 18.0,
-            ),
-            if model.player_playing {
-                Glyph::Pause
-            } else {
-                Glyph::Play
-            },
-            self.palette.primary,
-            Some(Action::PlayPause),
-        )?;
-        self.text(
-            &format!(
-                "{} / {}",
-                format_player_time(model.player_position_seconds),
-                format_player_time(model.player_duration_seconds)
-            ),
-            rect(
-                stage.left + 34.0,
-                center - 18.0,
-                stage.left + 200.0,
-                center + 18.0,
-            ),
-            &self.small.clone(),
-            self.palette.muted,
-        )
-    }
-
-    fn draw_progress_rail(
-        &self,
-        model: &UiModel,
-        rail: LogicalRect,
-        hovered: bool,
-    ) -> Result<(), String> {
-        let progress = if model.player_duration_seconds > 0.0 {
-            (model.player_position_seconds / model.player_duration_seconds).clamp(0.0, 1.0) as f32
-        } else {
-            0.0
-        };
-        self.slider(rail, progress, hovered)
-    }
-
     /// One slider for seeking and levels: a 4 px track, the filled part in ink and
     /// a white knob that grows while the pointer is on it.
     fn slider(&self, track: LogicalRect, fraction: f32, hovered: bool) -> Result<(), String> {
@@ -4122,86 +4166,6 @@ impl Renderer {
         self.stroke(knob, 0xd9d9d9, radius, 0.5)
     }
 
-    /// A captioned hairline card of label/value lines; the first line may carry a
-    /// pencil. Returns the card's foot.
-    fn detail_card(
-        &mut self,
-        left: f32,
-        right: f32,
-        top: f32,
-        heading: &str,
-        rows: &[(&str, String)],
-        first_action: Option<Action>,
-    ) -> Result<f32, String> {
-        const LINE: f32 = 38.0;
-        self.text(
-            heading,
-            rect(left + 2.0, top - 2.0, right, top + 18.0),
-            &self.caption.clone(),
-            self.palette.muted,
-        )?;
-        let card = rect(
-            left,
-            top + 26.0,
-            right,
-            top + 26.0 + rows.len() as f32 * LINE,
-        );
-        self.stroke(card, self.palette.border, 11.0, 1.0)?;
-        let label_width = rows
-            .iter()
-            .map(|(label, _)| self.measure(label, &self.body))
-            .fold(0.0_f32, f32::max);
-        for (index, (label, value)) in rows.iter().enumerate() {
-            let line = rect(
-                card.left,
-                card.top + index as f32 * LINE,
-                card.right,
-                card.top + (index + 1) as f32 * LINE,
-            );
-            if index > 0 {
-                self.fill(
-                    rect(line.left + 14.0, line.top, line.right, line.top + 1.0),
-                    self.palette.hairline,
-                    0.0,
-                )?;
-            }
-            self.text(
-                label,
-                rect(line.left + 14.0, line.top, line.right - 14.0, line.bottom),
-                &self.body.clone(),
-                self.palette.muted,
-            )?;
-            let action = first_action.clone().filter(|_| index == 0);
-            let value_right = if action.is_some() {
-                line.right - 40.0
-            } else {
-                line.right - 14.0
-            };
-            let value_left = line.left + 14.0 + label_width + 16.0;
-            self.text(
-                &self.shorten(value, &self.body, value_right - value_left),
-                rect(value_left, line.top, value_right, line.bottom),
-                &self.body_trailing.clone(),
-                self.palette.primary,
-            )?;
-            if let Some(action) = action {
-                let center = (line.top + line.bottom) / 2.0;
-                self.door(
-                    rect(
-                        line.right - 36.0,
-                        center - 13.0,
-                        line.right - 10.0,
-                        center + 13.0,
-                    ),
-                    Glyph::Pencil,
-                    false,
-                    action,
-                )?;
-            }
-        }
-        Ok(card.bottom)
-    }
-
     fn render_editor(
         &mut self,
         model: &UiModel,
@@ -4209,86 +4173,20 @@ impl Renderer {
         right: f32,
         height: f32,
     ) -> Result<(), String> {
-        let Some(clip) = model.active_clip() else {
+        if model.active_clip().is_none() {
             self.page_toolbar(self.strings.edit_clip, left, right, Action::Back)?;
             self.empty_state(self.strings.clip_unavailable, left, right, PLAYER_TOP)?;
             return Ok(());
-        };
-        let enabled = model.editor_timing.is_some() && !model.editor_working;
-        let undo_enabled = enabled && model.can_undo_editor_trim();
-        let redo_enabled = enabled && model.can_redo_editor_trim();
-        let top = content_top();
-        let save_label = if model.editor_working {
-            self.strings.saving
-        } else {
-            self.strings.save
-        };
-        let save_width = self.measure(save_label, &self.button) + 28.0;
-        let save = rect(right - save_width, top + 2.0, right, top + 30.0);
-        self.pill(
-            save,
-            if enabled {
-                self.palette.accent
-            } else {
-                self.palette.surface
-            },
-            save_label,
-            if enabled {
-                self.palette.accent_text
-            } else {
-                self.palette.muted
-            },
-            enabled.then_some(if model.trim_replace_original {
-                Action::ReplaceCut
-            } else {
-                Action::SaveCut
-            }),
-        )?;
-        let discard_width = self.measure(self.strings.discard, &self.button) + 28.0;
-        let discard = rect(
-            save.left - 8.0 - discard_width,
-            save.top,
-            save.left - 8.0,
-            save.bottom,
-        );
-        self.pill(
-            discard,
-            self.palette.surface,
-            self.strings.discard,
-            self.palette.primary,
-            Some(Action::Back),
-        )?;
-        let redo = rect(
-            discard.left - 16.0 - 26.0,
-            top + 3.0,
-            discard.left - 16.0,
-            top + 29.0,
-        );
-        let undo = rect(redo.left - 30.0, redo.top, redo.left - 4.0, redo.bottom);
-        for (area, glyph, active, action) in [
-            (undo, Glyph::Undo, undo_enabled, Action::UndoEditorTrim),
-            (redo, Glyph::Redo, redo_enabled, Action::RedoEditorTrim),
-        ] {
-            if active {
-                self.door(area, glyph, false, action)?;
-            } else {
-                let center_x = (area.left + area.right) / 2.0;
-                let center_y = (area.top + area.bottom) / 2.0;
-                self.glyph(
-                    glyph,
-                    rect(
-                        center_x - 8.0,
-                        center_y - 8.0,
-                        center_x + 8.0,
-                        center_y + 8.0,
-                    ),
-                    mix(self.palette.surface, self.palette.muted, 0.45),
-                )?;
-            }
         }
-        self.page_toolbar(self.strings.edit_clip, left, undo.left - 16.0, Action::Back)?;
+        let actions_left = right - self.editor_actions_width(model);
+        self.page_toolbar(
+            self.strings.edit_clip,
+            left,
+            actions_left - 16.0,
+            Action::Back,
+        )?;
+        self.editor_actions(model, actions_left, content_top() + 2.0)?;
 
-        let detail_width = if right - left >= 960.0 { 276.0 } else { 0.0 };
         let stage = video_stage(left, right, height, model);
         // square corners: the editor shows the whole frame, a rounded region would crop it
         self.fill(stage, 0x000000, 0.0)?;
@@ -4296,226 +4194,56 @@ impl Renderer {
             rect: stage,
             action: Action::PlayPause,
         });
-        self.render_media_controls(model, stage, true)?;
-
-        if detail_width > 0.0 {
-            let detail_left = right - detail_width;
-            let rows = [
-                (
-                    self.strings.field_start,
-                    format_editor_time(model.editor_start),
-                ),
-                (self.strings.field_end, format_editor_time(model.editor_end)),
-                (
-                    self.strings.field_length,
-                    format_editor_time(model.editor_selected_duration()),
-                ),
-            ];
-            let bottom = self.detail_card(
-                detail_left,
-                right,
-                stage.top,
-                self.strings.selection_heading,
-                &rows,
-                None,
-            )?;
-            let mode = rect(detail_left, bottom + 24.0, right, bottom + 44.0);
-            self.text(
-                self.strings.save_as_new,
-                mode,
-                &self.caption.clone(),
-                self.palette.muted,
-            )?;
-            self.segmented(
-                rect(detail_left, mode.bottom + 6.0, right, mode.bottom + 34.0),
-                &[
-                    (
-                        Segment::Label(self.strings.new_clip),
-                        Action::SetTrimReplace(false),
-                    ),
-                    (
-                        Segment::Label(self.strings.replace_original),
-                        Action::SetTrimReplace(true),
-                    ),
-                ],
-                usize::from(model.trim_replace_original),
-                "trim_mode",
-            )?;
-        }
-
-        let timeline_top = stage.bottom + 92.0;
-        let timeline = rect(
-            left,
-            timeline_top,
-            right,
-            (timeline_top + EDITOR_TIMELINE_HEIGHT).min(height - 16.0),
-        );
-        self.timeline_labels(
-            model,
-            rect(
-                timeline.left + 24.0,
-                timeline.top + 6.0,
-                timeline.right - 24.0,
-                timeline.top + 32.0,
-            ),
-        )?;
-        let storyboard = rect(
-            timeline.left + 24.0,
-            timeline.top + 34.0,
-            timeline.right - 24.0,
-            timeline.top + 94.0,
-        );
-        self.trim_storyboard(model, clip, storyboard)?;
-        Ok(())
+        self.render_editor_strip(model, stage)
     }
 
-    fn timeline_labels(&self, model: &UiModel, area: LogicalRect) -> Result<(), String> {
-        let duration = model
-            .editor_timing
-            .as_ref()
-            .map_or(0.0, |timing| timing.duration.as_secs_f64());
-        for step in 0..=6 {
-            let x = area.left + (area.right - area.left) * step as f32 / 6.0;
-            let label_area = match step {
-                0 => rect(x + 10.0, area.top, x + 90.0, area.bottom),
-                6 => rect(x - 90.0, area.top, x - 10.0, area.bottom),
-                _ => rect(x - 30.0, area.top, x + 50.0, area.bottom),
+    /// Discard, replace the original, save as a new clip: the last is the primary and
+    /// reads "saving" while the cut runs.
+    fn editor_action_labels(&self, model: &UiModel) -> [&'static str; 3] {
+        [
+            self.strings.discard,
+            self.strings.replace_original,
+            if model.editor_working {
+                self.strings.saving
+            } else {
+                self.strings.new_clip
+            },
+        ]
+    }
+
+    fn editor_actions_width(&self, model: &UiModel) -> f32 {
+        self.editor_action_labels(model)
+            .iter()
+            .map(|label| self.measure(label, &self.button) + 28.0)
+            .sum::<f32>()
+            + 16.0
+    }
+
+    fn editor_actions(&mut self, model: &UiModel, left: f32, top: f32) -> Result<(), String> {
+        let enabled = model.editor_timing.is_some() && !model.editor_working;
+        let [discard, replace, save] = self.editor_action_labels(model);
+        let mut x = left;
+        for (label, action, primary) in [
+            (discard, Some(Action::Back), false),
+            (replace, enabled.then_some(Action::ReplaceCut), false),
+            (save, enabled.then_some(Action::SaveCut), true),
+        ] {
+            let width = self.measure(label, &self.button) + 28.0;
+            let (background, foreground) = if primary && enabled {
+                (self.palette.accent, self.palette.accent_text)
+            } else if action.is_some() {
+                (self.palette.surface, self.palette.primary)
+            } else {
+                (self.palette.surface, self.palette.muted)
             };
-            self.text(
-                &format_player_time(duration * step as f64 / 6.0),
-                label_area,
-                &self.small.clone(),
-                self.palette.secondary,
-            )?;
-        }
-        Ok(())
-    }
-
-    /// The trim strip after Photos: the clip as a film strip, the kept range in a
-    /// bracket whose sides are the handles, the rest dimmed, the playhead on top.
-    fn trim_storyboard(
-        &mut self,
-        model: &UiModel,
-        clip: &rewa_core::clips::Clip,
-        area: LogicalRect,
-    ) -> Result<(), String> {
-        self.push_clip(area)?;
-        self.fill(area, self.palette.stage, 0.0)?;
-        let tiles = ((area.right - area.left) / 96.0).ceil().max(1.0) as usize;
-        let tile_width = (area.right - area.left) / tiles as f32;
-        let mut drawn = Ok(());
-        for tile in 0..tiles {
-            let preview = rect(
-                area.left + tile as f32 * tile_width,
-                area.top,
-                area.left + (tile + 1) as f32 * tile_width - 1.0,
-                area.bottom,
-            );
-            if let Err(error) = self.draw_thumbnail(&clip.path, preview, 0.0) {
-                drawn = Err(error);
-                break;
-            }
-        }
-        self.pop_clip();
-        drawn?;
-        let duration = model
-            .editor_timing
-            .as_ref()
-            .map_or(0.0, |timing| timing.duration.as_secs_f64());
-        if duration <= 0.0 {
-            return Ok(());
-        }
-        let x_at = |seconds: f64| {
-            area.left + (area.right - area.left) * (seconds / duration).clamp(0.0, 1.0) as f32
-        };
-        let start_x = x_at(model.editor_start.as_secs_f64());
-        let end_x = x_at(model.editor_end.as_secs_f64());
-        let playhead_x = x_at(model.player_position_seconds);
-        self.fill_alpha(
-            rect(area.left, area.top, start_x, area.bottom),
-            0x000000,
-            0.6,
-            0.0,
-        )?;
-        self.fill_alpha(
-            rect(end_x, area.top, area.right, area.bottom),
-            0x000000,
-            0.6,
-            0.0,
-        )?;
-
-        const HANDLE: f32 = 12.0;
-        const BAR: f32 = 3.0;
-        let bracket = rect(
-            start_x - HANDLE,
-            area.top - BAR,
-            end_x + HANDLE,
-            area.bottom + BAR,
-        );
-        let ink = self.palette.primary;
-        self.fill(rect(start_x, bracket.top, end_x, area.top), ink, 0.0)?;
-        self.fill(rect(start_x, area.bottom, end_x, bracket.bottom), ink, 0.0)?;
-        let center = (area.top + area.bottom) / 2.0;
-        for (handle, action) in [
-            (
-                rect(bracket.left, bracket.top, start_x, bracket.bottom),
-                Action::DragEditorStart,
-            ),
-            (
-                rect(end_x, bracket.top, bracket.right, bracket.bottom),
-                Action::DragEditorEnd,
-            ),
-        ] {
-            let hovered = self.is_hovered(&action);
-            self.fill(
-                handle,
-                if hovered {
-                    mix(ink, self.palette.secondary, 0.35)
-                } else {
-                    ink
-                },
-                4.0,
-            )?;
-            let grip = (handle.left + handle.right) / 2.0;
-            self.fill(
-                rect(grip - 1.0, center - 9.0, grip + 1.0, center + 9.0),
-                self.palette.surface,
-                1.0,
-            )?;
-        }
-
-        self.fill(
-            rect(
-                playhead_x - 1.0,
-                area.top - 6.0,
-                playhead_x + 1.0,
-                area.bottom + 6.0,
-            ),
-            0xffffff,
-            1.0,
-        )?;
-        self.fill(
-            rect(
-                playhead_x - 5.0,
-                area.top - 12.0,
-                playhead_x + 5.0,
-                area.top - 2.0,
-            ),
-            0xffffff,
-            5.0,
-        )?;
-        self.hits.push(HitRegion {
-            rect: rect(area.left, area.top - 20.0, area.right, area.bottom + 20.0),
-            action: Action::DragEditorPlayhead,
-        });
-        for (x, action) in [
-            (start_x - HANDLE / 2.0, Action::DragEditorStart),
-            (end_x + HANDLE / 2.0, Action::DragEditorEnd),
-        ] {
-            self.hits.push(HitRegion {
-                rect: rect(x - 12.0, bracket.top - 6.0, x + 12.0, bracket.bottom + 6.0),
+            self.pill(
+                rect(x, top, x + width, top + 28.0),
+                background,
+                label,
+                foreground,
                 action,
-            });
+            )?;
+            x += width + 8.0;
         }
         Ok(())
     }
@@ -4565,26 +4293,6 @@ impl Renderer {
         let _ = unsafe { DestroyIcon(icon) };
         let wic = wic.map_err(|error| error.to_string())?;
         self.premultiplied_bitmap(&wic)
-    }
-
-    /// The in-app ghost, shipped inside the executable as a small PNG.
-    fn load_ghost(&self) -> Result<ID2D1Bitmap, String> {
-        use windows::Win32::Graphics::Imaging::WICDecodeMetadataCacheOnDemand;
-
-        const GHOST_PNG: &[u8] = include_bytes!("ghost-64.png");
-        let stream =
-            unsafe { self.wic_factory.CreateStream() }.map_err(|error| error.to_string())?;
-        unsafe { stream.InitializeFromMemory(GHOST_PNG) }.map_err(|error| error.to_string())?;
-        let decoder = unsafe {
-            self.wic_factory.CreateDecoderFromStream(
-                &stream,
-                std::ptr::null(),
-                WICDecodeMetadataCacheOnDemand,
-            )
-        }
-        .map_err(|error| error.to_string())?;
-        let frame = unsafe { decoder.GetFrame(0) }.map_err(|error| error.to_string())?;
-        self.premultiplied_bitmap(&frame)
     }
 
     fn premultiplied_bitmap(
@@ -5696,13 +5404,24 @@ impl Renderer {
 
         match glyph {
             Glyph::Library => {
-                rounded(3.4, 5.4, 20.6, 18.6, 3.4)?;
-                path(&[(10.4, 9.4), (14.6, 12.0), (10.4, 14.6)], true)?;
+                rounded(2.8, 4.8, 21.2, 19.2, 3.2)?;
+                path(&[(9.8, 8.4), (15.6, 12.0), (9.8, 15.6)], true)?;
             }
             Glyph::Collections => {
-                rounded(3.4, 8.6, 20.6, 20.0, 2.8)?;
-                path(&[(6.4, 5.8), (17.6, 5.8)], false)?;
-                path(&[(8.8, 3.2), (15.2, 3.2)], false)?;
+                // square.on.square: a front card with a second one behind it
+                rounded(2.8, 8.2, 17.0, 21.2, 2.8)?;
+                path(
+                    &[
+                        (7.0, 8.2),
+                        (7.0, 4.6),
+                        (8.6, 3.0),
+                        (19.6, 3.0),
+                        (21.2, 4.6),
+                        (21.2, 15.6),
+                        (17.0, 15.6),
+                    ],
+                    false,
+                )?;
             }
             Glyph::Settings => {
                 // gear.shape: eight squared teeth around a hub
@@ -5723,9 +5442,9 @@ impl Renderer {
                 circle(12.0, 12.0, 2.9)?;
             }
             Glyph::Folder => {
-                rounded(3.4, 7.6, 20.6, 19.0, 2.4)?;
+                rounded(2.8, 7.0, 21.2, 19.8, 2.6)?;
                 path(
-                    &[(3.8, 9.0), (3.8, 6.2), (4.8, 5.2), (9.0, 5.2), (10.8, 7.6)],
+                    &[(3.2, 8.4), (3.2, 5.8), (4.6, 4.4), (9.4, 4.4), (11.6, 7.0)],
                     false,
                 )?;
             }
@@ -5839,9 +5558,6 @@ impl Renderer {
             Glyph::ChevronRight => {
                 path(&[(9.4, 5.6), (15.4, 12.0), (9.4, 18.4)], false)?;
             }
-            Glyph::ChevronDown => {
-                path(&[(5.6, 9.4), (12.0, 15.4), (18.4, 9.4)], false)?;
-            }
             Glyph::Close => {
                 path(&[(7.8, 7.8), (16.2, 16.2)], false)?;
                 path(&[(16.2, 7.8), (7.8, 16.2)], false)?;
@@ -5862,18 +5578,6 @@ impl Renderer {
                 path(&[(12.0, 11.0), (12.0, 16.2)], false)?;
                 dot(12.0, 7.9, 1.2)?;
             }
-            Glyph::Undo => {
-                path(&[(8.6, 6.0), (4.8, 9.8), (8.6, 13.6)], false)?;
-                path(&[(4.8, 9.8), (14.4, 9.8)], false)?;
-                arc((14.4, 9.8), (14.4, 18.6), 4.4)?;
-                path(&[(14.4, 18.6), (9.0, 18.6)], false)?;
-            }
-            Glyph::Redo => {
-                path(&[(15.4, 6.0), (19.2, 9.8), (15.4, 13.6)], false)?;
-                path(&[(19.2, 9.8), (9.6, 9.8)], false)?;
-                arc((9.6, 18.6), (9.6, 9.8), 4.4)?;
-                path(&[(9.6, 18.6), (15.0, 18.6)], false)?;
-            }
             Glyph::Muted => {
                 path(
                     &[
@@ -5892,19 +5596,6 @@ impl Renderer {
             Glyph::UpDown => {
                 path(&[(7.6, 9.4), (12.0, 5.0), (16.4, 9.4)], false)?;
                 path(&[(7.6, 14.6), (12.0, 19.0), (16.4, 14.6)], false)?;
-            }
-            Glyph::Pencil => {
-                path(
-                    &[
-                        (5.2, 18.8),
-                        (6.8, 14.2),
-                        (16.4, 4.6),
-                        (19.4, 7.6),
-                        (9.8, 17.2),
-                    ],
-                    true,
-                )?;
-                path(&[(6.8, 14.2), (9.8, 17.2)], false)?;
             }
             Glyph::Fullscreen => {
                 path(&[(4.4, 9.8), (4.4, 4.4), (9.8, 4.4)], false)?;
@@ -6096,8 +5787,9 @@ impl Renderer {
             unsafe { SHCreateItemFromParsingName(PCWSTR(path.as_ptr()), None::<&IBindCtx>) }
                 .map_err(|error| error.to_string())?;
         let bitmap = unsafe {
+            // the shell's largest cached size, sharp enough for the library's hero block
             shell.GetImage(
-                windows::Win32::Foundation::SIZE { cx: 320, cy: 180 },
+                windows::Win32::Foundation::SIZE { cx: 1024, cy: 576 },
                 SIIGBF_RESIZETOFIT,
             )
         }
@@ -6163,6 +5855,8 @@ struct LibraryLayout {
     gap: f32,
     /// Room for a day heading above each section; none in the compact grid.
     header: f32,
+    /// The newest clip fills a 2 × 2 block at the top of the first section.
+    hero: bool,
     card_width: f32,
     card_height: f32,
     row_pitch: f32,
@@ -6176,15 +5870,35 @@ fn hover_blend_amount(progress: f32, strength: f32, weight: f32) -> f32 {
 
 fn clip_columns(width: f32) -> usize {
     if width >= 1_460.0 {
-        5
-    } else if width >= 1_080.0 {
         4
-    } else if width >= 700.0 {
+    } else if width >= 980.0 {
         3
-    } else if width >= 480.0 {
+    } else if width >= 600.0 {
         2
     } else {
         1
+    }
+}
+
+/// Where a clip sits in its section as (row, column, columns spanned): the newest
+/// fills a 2 × 2 block, the next ones the cells beside it, the rest the rows below.
+fn clip_cell(layout: &LibraryLayout, section: usize, position: usize) -> (usize, usize, usize) {
+    if !layout.hero || section != 0 {
+        return (position / layout.columns, position % layout.columns, 1);
+    }
+    let beside_columns = layout.columns - 2;
+    let beside = beside_columns * 2;
+    if position == 0 {
+        (0, 0, 2)
+    } else if position <= beside {
+        (
+            (position - 1) / beside_columns,
+            2 + (position - 1) % beside_columns,
+            1,
+        )
+    } else {
+        let rest = position - 1 - beside;
+        (2 + rest / layout.columns, rest % layout.columns, 1)
     }
 }
 
@@ -6194,13 +5908,9 @@ fn compact_columns(width: f32) -> usize {
 }
 
 fn library_layout(counts: &[usize], width: f32, view: LibraryView) -> LibraryLayout {
+    // the grid writes title and time onto the picture, only compact cards keep a caption
     let (columns, gap, meta, header) = match view {
-        LibraryView::Grid => (
-            clip_columns(width),
-            CLIP_GAP,
-            CLIP_META_HEIGHT,
-            CLIP_SECTION_HEADER,
-        ),
+        LibraryView::Grid => (clip_columns(width), CLIP_GAP, 0.0, CLIP_SECTION_HEADER),
         LibraryView::Compact => (
             compact_columns(width),
             COMPACT_GAP,
@@ -6208,20 +5918,28 @@ fn library_layout(counts: &[usize], width: f32, view: LibraryView) -> LibraryLay
             0.0,
         ),
     };
+    let hero = view == LibraryView::Grid && columns >= 3;
     let card_width = ((width - gap * (columns - 1) as f32) / columns as f32).max(120.0);
     let card_height = (card_width * 9.0 / 16.0).round() + meta;
     let row_pitch = card_height + gap;
     let mut sections = Vec::with_capacity(counts.len());
     let mut offset = 0.0;
-    for count in counts {
+    for (section, count) in counts.iter().enumerate() {
         sections.push(offset);
-        let rows = count.div_ceil(columns).max(1);
+        let rows = if hero && section == 0 {
+            // the hero takes two rows; the clips beside it fill the rest of those rows
+            let beside = (columns - 2) * 2;
+            2 + count.saturating_sub(1 + beside).div_ceil(columns)
+        } else {
+            count.div_ceil(columns).max(1)
+        };
         offset += header + (rows - 1) as f32 * row_pitch + card_height + CLIP_GROUP_GAP;
     }
     LibraryLayout {
         columns,
         gap,
         header,
+        hero,
         card_width,
         card_height,
         row_pitch,
@@ -6230,12 +5948,15 @@ fn library_layout(counts: &[usize], width: f32, view: LibraryView) -> LibraryLay
     }
 }
 
-pub fn sidebar_width(collapsed: bool) -> f32 {
-    if collapsed {
-        SIDEBAR_COLLAPSED_WIDTH
-    } else {
-        SIDEBAR_WIDTH
-    }
+/// The icon square centred in a rail row.
+fn sidebar_icon(row: LogicalRect) -> LogicalRect {
+    let top = row.top + (row.bottom - row.top - SIDEBAR_ICON_SIZE) / 2.0;
+    rect(
+        SIDEBAR_ICON_LEFT,
+        top,
+        SIDEBAR_ICON_LEFT + SIDEBAR_ICON_SIZE,
+        top + SIDEBAR_ICON_SIZE,
+    )
 }
 
 fn page_has_chrome(page: Page) -> bool {
@@ -6322,7 +6043,7 @@ pub fn folder_column_overflow(model: &UiModel, width: f32, height: f32) -> f32 {
     if model.page != Page::Collections || column_width == 0.0 {
         return 0.0;
     }
-    let left = sidebar_width(model.sidebar_collapsed) + CONTENT_PADDING;
+    let left = SIDEBAR_WIDTH + CONTENT_PADDING;
     let rows = rect(
         left,
         content_top() + LIBRARY_BODY_OFFSET + FOLDER_SEARCH_HEIGHT,
@@ -6335,7 +6056,7 @@ pub fn folder_column_overflow(model: &UiModel, width: f32, height: f32) -> f32 {
 /// True while the pointer sits over the collections folder column.
 pub fn folder_column_contains(model: &UiModel, x: f32) -> bool {
     model.page == Page::Collections
-        && x < sidebar_width(model.sidebar_collapsed) + CONTENT_PADDING + folder_column_width(model)
+        && x < SIDEBAR_WIDTH + CONTENT_PADDING + folder_column_width(model)
 }
 
 /// The collections column as dragged, or nothing while it is folded away.
@@ -6361,8 +6082,8 @@ fn folder_area_left(model: &UiModel, left: f32) -> f32 {
 }
 
 /// The column width a divider dragged to `x` asks for.
-pub fn folder_width_at(model: &UiModel, x: f32) -> u16 {
-    let left = sidebar_width(model.sidebar_collapsed) + CONTENT_PADDING;
+pub fn folder_width_at(x: f32) -> u16 {
+    let left = SIDEBAR_WIDTH + CONTENT_PADDING;
     // the divider sits 12 px right of the column's edge
     (x - 12.0 - left)
         .clamp(FOLDER_COLUMN_MIN, FOLDER_COLUMN_MAX)
@@ -6385,7 +6106,7 @@ pub fn clips_overflow(model: &UiModel, width: f32, height: f32) -> f32 {
         .iter()
         .map(|group| group.indices.len())
         .collect::<Vec<_>>();
-    let mut left = sidebar_width(model.sidebar_collapsed) + CONTENT_PADDING;
+    let mut left = SIDEBAR_WIDTH + CONTENT_PADDING;
     let mut top = content_top() + LIBRARY_BODY_OFFSET;
     if collections {
         left = folder_area_left(model, left);
@@ -6532,13 +6253,26 @@ fn hotkey_capture_label(modifiers: &[String], text: &Strings) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        Action, CLIP_GAP, CLIP_GROUP_GAP, CLIP_SCROLL_RESERVE, CLIP_SECTION_HEADER,
-        CONTENT_PADDING, FOLDER_ROW_HEIGHT, FolderEntry, Glyph, LibraryView, Page, Palette,
-        SIDEBAR_COLLAPSED_WIDTH, SIDEBAR_WIDTH, STAGE_INSET, Theme, clip_columns, content_bottom,
-        content_top, folder_column_overflow_in, format_bytes, format_storage_limit,
-        hover_blend_amount, library_layout, page_has_chrome, palette_for, rect,
-        settings_gain_percent, sidebar_width,
+        Action, CLIP_GAP, CLIP_GROUP_GAP, CLIP_SECTION_HEADER, FOLDER_ROW_HEIGHT, FolderEntry,
+        Glyph, LibraryView, PLAYER_CONTROLS_HEIGHT, Page, Palette, STAGE_INSET, Theme, clip_cell,
+        clip_columns, content_bottom, content_top, controls_layout, folder_column_overflow_in,
+        format_bytes, format_storage_limit, hover_blend_amount, library_layout, page_has_chrome,
+        palette_for, rect, settings_gain_percent,
     };
+
+    #[test]
+    fn the_controls_row_runs_left_to_right_inside_the_strip() {
+        let row = controls_layout(900.0);
+        let order = [row.play, row.sound, row.volume, row.time];
+        for pair in order.windows(2) {
+            assert!(pair[0].right <= pair[1].left, "controls overlap");
+        }
+        assert!(row.time.right < row.fullscreen.left);
+        assert_eq!(row.fullscreen.right, 900.0 - 12.0);
+        assert!(row.seek.bottom < row.play.top);
+        assert!(row.fullscreen.bottom <= PLAYER_CONTROLS_HEIGHT);
+        assert_eq!(row.sound.left, row.play.right + 4.0);
+    }
 
     fn luminance(color: u32) -> f32 {
         let channel = |shift: u32| ((color >> shift) & 0xff) as f32 / 255.0;
@@ -6637,38 +6371,43 @@ mod tests {
 
     #[test]
     fn the_clips_grid_fills_the_window_without_oversized_cards() {
-        let clips_width = |window: f32, collapsed: bool| {
-            window - sidebar_width(collapsed) - CONTENT_PADDING * 2.0 - CLIP_SCROLL_RESERVE
-        };
-
-        assert_eq!(clip_columns(clips_width(1_440.0, false)), 4);
-        assert_eq!(clip_columns(clips_width(1_920.0, false)), 5);
-        assert_eq!(clip_columns(clips_width(1_600.0, true)), 5);
-        assert_eq!(clip_columns(clips_width(1_100.0, false)), 3);
-        assert_eq!(clip_columns(500.0), 2);
-        assert_eq!(clip_columns(320.0), 1);
-
-        assert_eq!(sidebar_width(false), SIDEBAR_WIDTH);
-        assert_eq!(sidebar_width(true), SIDEBAR_COLLAPSED_WIDTH);
+        assert_eq!(clip_columns(1_158.0), 3);
+        assert_eq!(clip_columns(1_638.0), 4);
+        assert_eq!(clip_columns(1_466.0), 4);
+        assert_eq!(clip_columns(818.0), 2);
+        assert_eq!(clip_columns(500.0), 1);
     }
 
     #[test]
     fn day_sections_stack_without_overlapping_their_rows() {
         let layout = library_layout(&[12, 8], 1_200.0, LibraryView::Grid);
 
-        assert_eq!(layout.columns, 4);
+        assert_eq!(layout.columns, 3);
+        assert!(layout.hero);
         assert_eq!(layout.row_pitch, layout.card_height + CLIP_GAP);
+        // the hero's two rows hold three clips, the other nine take three more rows
         let first_section =
-            CLIP_SECTION_HEADER + 2.0 * layout.row_pitch + layout.card_height + CLIP_GROUP_GAP;
+            CLIP_SECTION_HEADER + 4.0 * layout.row_pitch + layout.card_height + CLIP_GROUP_GAP;
         assert_eq!(layout.sections, vec![0.0, first_section]);
         assert_eq!(
             layout.height,
-            first_section + CLIP_SECTION_HEADER + layout.row_pitch + layout.card_height
+            first_section + CLIP_SECTION_HEADER + 2.0 * layout.row_pitch + layout.card_height
         );
 
+        // one clip still spans the hero's two rows
         let single = library_layout(&[1], 1_200.0, LibraryView::Grid);
         assert_eq!(single.sections, vec![0.0]);
-        assert_eq!(single.height, CLIP_SECTION_HEADER + single.card_height);
+        assert_eq!(
+            single.height,
+            CLIP_SECTION_HEADER + single.row_pitch + single.card_height
+        );
+
+        assert_eq!(clip_cell(&layout, 0, 0), (0, 0, 2));
+        assert_eq!(clip_cell(&layout, 0, 1), (0, 2, 1));
+        assert_eq!(clip_cell(&layout, 0, 2), (1, 2, 1));
+        assert_eq!(clip_cell(&layout, 0, 3), (2, 0, 1));
+        assert_eq!(clip_cell(&layout, 0, 7), (3, 1, 1));
+        assert_eq!(clip_cell(&layout, 1, 4), (1, 1, 1));
     }
 
     #[test]

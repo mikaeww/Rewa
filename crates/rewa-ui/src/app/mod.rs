@@ -1,4 +1,4 @@
-//! The window and its state: one surface the renderer paints, the fullscreen
+//! The window and its state: one surface the renderer paints, the player
 //! controls above it, a 30 fps poll for background work and a frame clock that
 //! only runs while something moves. Mirrors `rewa-win-ui/src/app.rs`.
 
@@ -22,21 +22,21 @@ use gtk::{gdk, gio, glib, pango};
 
 use crate::model::{DaemonSnapshot, NoticeExpiry, Page, UiModel};
 use crate::player::Player;
-use crate::render::{Renderer, fullscreen_picture};
+use crate::render::{PLAYER_CONTROLS_HEIGHT, Renderer};
 use crate::surface::Surface;
 
 const APP_ID: &str = "io.github.mikaeww.Rewa";
 const POLL_INTERVAL: Duration = Duration::from_millis(33);
 const NOTICE_LIFETIME: Duration = Duration::from_secs(3);
-const FULLSCREEN_CONTROLS_LIFETIME: Duration = Duration::from_secs(3);
-const FULLSCREEN_CONTROLS_HEIGHT: f32 = 84.0;
+/// How long the controls stay after the pointer last moved, about YouTube's.
+const CONTROLS_LIFETIME: Duration = Duration::from_secs(2);
 
 pub(crate) struct App {
     /// For callbacks that finish later, such as the folder picker.
     this: Weak<RefCell<App>>,
     model: UiModel,
     renderer: Renderer,
-    fullscreen_renderer: Renderer,
+    controls_renderer: Renderer,
     player: Player,
     window: gtk::ApplicationWindow,
     surface: Surface,
@@ -44,14 +44,13 @@ pub(crate) struct App {
     width: f32,
     height: f32,
     pointer: Option<(f32, f32)>,
-    /// The device of the last press, which starts a drag out of the window.
-    pointer_device: Option<gdk::Device>,
+    /// The last primary press; a drag out of the window takes its device and ends it.
+    press: Option<gtk::GestureClick>,
     outgoing_drag: Option<gdk::Drag>,
     text_drag: Option<input::TextDrag>,
     clip_drag: Option<library::ClipDrag>,
     slider_drag: Option<input::SliderDrag>,
     editor_drag: Option<media::EditorDrag>,
-    editor_drag_origin: Option<(Duration, Duration)>,
     trim_updates: mpsc::Receiver<media::TrimUpdate>,
     trim_sender: mpsc::Sender<media::TrimUpdate>,
     hotkey_updates: mpsc::Receiver<daemon::HotkeyUpdate>,
@@ -66,8 +65,8 @@ pub(crate) struct App {
     player_seek: Option<Instant>,
     preview_seek: Option<Instant>,
     fullscreen: bool,
-    fullscreen_controls_until: Option<Instant>,
-    fullscreen_controls_visible: bool,
+    controls_until: Option<Instant>,
+    controls_visible: bool,
     pointer_over_controls: bool,
     notice_expiry: NoticeExpiry,
     frame_clock: Option<gtk::TickCallbackId>,
@@ -116,7 +115,7 @@ fn build(application: &gtk::Application) -> Result<(), String> {
     let controls = Surface::new();
     controls.set_valign(gtk::Align::End);
     controls.set_vexpand(false);
-    controls.set_size_request(-1, FULLSCREEN_CONTROLS_HEIGHT as i32);
+    controls.set_size_request(-1, PLAYER_CONTROLS_HEIGHT as i32);
     controls.set_visible(false);
     let overlay = gtk::Overlay::new();
     overlay.set_child(Some(&surface));
@@ -135,7 +134,7 @@ fn build(application: &gtk::Application) -> Result<(), String> {
         thumbnails.clone(),
         reduced_motion,
     );
-    let fullscreen_renderer = Renderer::new(
+    let controls_renderer = Renderer::new(
         controls.pango_context(),
         &family,
         thumbnails,
@@ -149,21 +148,20 @@ fn build(application: &gtk::Application) -> Result<(), String> {
         this: Weak::new(),
         model,
         renderer,
-        fullscreen_renderer,
-        player: Player::new(),
+        controls_renderer,
+        player: Player::new(&surface, &controls),
         window: window.clone(),
         surface: surface.clone(),
         controls: controls.clone(),
         width: 1440.0,
         height: 900.0,
         pointer: None,
-        pointer_device: None,
+        press: None,
         outgoing_drag: None,
         text_drag: None,
         clip_drag: None,
         slider_drag: None,
         editor_drag: None,
-        editor_drag_origin: None,
         trim_updates,
         trim_sender,
         hotkey_updates,
@@ -178,8 +176,8 @@ fn build(application: &gtk::Application) -> Result<(), String> {
         player_seek: None,
         preview_seek: None,
         fullscreen: false,
-        fullscreen_controls_until: None,
-        fullscreen_controls_visible: false,
+        controls_until: None,
+        controls_visible: false,
         pointer_over_controls: false,
         notice_expiry: NoticeExpiry::default(),
         frame_clock: None,
@@ -190,7 +188,6 @@ fn build(application: &gtk::Application) -> Result<(), String> {
     input::install(&app);
     keys::install(&app);
     install_poll(&app);
-    install_video_redraw(&app);
     // callbacks hold the state weakly; the window keeps it alive until it closes
     let keep = RefCell::new(Some(app.clone()));
     window.connect_close_request(move |_| {
@@ -234,6 +231,7 @@ fn install_painters(app: &Rc<RefCell<App>>) {
         app.width = width.max(1.0);
         app.height = height.max(1.0);
         let fullscreen = app.fullscreen;
+        app.model.advance_player_clock(Instant::now());
         let App {
             renderer, model, ..
         } = &mut *app;
@@ -251,14 +249,14 @@ fn install_painters(app: &Rc<RefCell<App>>) {
         let Ok(mut app) = app.try_borrow_mut() else {
             return;
         };
-        let picture = fullscreen_picture(&app.model, app.width as u32, app.height as u32);
+        app.model.advance_player_clock(Instant::now());
         let App {
-            fullscreen_renderer,
+            controls_renderer,
             model,
             ..
         } = &mut *app;
-        let _ =
-            fullscreen_renderer.paint_fullscreen_controls(snapshot, model, width, height, picture);
+        let _ = controls_renderer.paint_player_controls(snapshot, model, width, height);
+        app.keep_frame_clock();
     });
 }
 
@@ -291,27 +289,10 @@ fn install_poll(app: &Rc<RefCell<App>>) {
     });
 }
 
-/// New video frames repaint the surface, as the Windows child window repaints itself.
-fn install_video_redraw(app: &Rc<RefCell<App>>) {
-    let app = app.borrow();
-    let surface = app.surface.downgrade();
-    let controls = app.controls.downgrade();
-    app.player.media().connect_invalidate_contents(move |_| {
-        if let Some(surface) = surface.upgrade() {
-            surface.queue_draw();
-        }
-    });
-    app.player.media().connect_notify_local(None, move |_, _| {
-        if let Some(controls) = controls.upgrade() {
-            controls.queue_draw();
-        }
-    });
-}
-
 impl App {
     pub(crate) fn redraw(&self) {
         self.surface.queue_draw();
-        if self.fullscreen_controls_visible {
+        if self.controls_visible {
             self.controls.queue_draw();
         }
     }
@@ -331,7 +312,11 @@ impl App {
             self.notice_expiry
                 .tick(&mut self.model.notice, Instant::now(), NOTICE_LIFETIME);
         let images_changed = self.renderer.collect_images();
-        let visibility_changed = media::update_fullscreen_controls_visibility(self);
+        let visibility_changed = media::update_controls_visibility(self);
+        if self.controls_visible {
+            // the window may have been resized since the strip was placed
+            media::position_controls(self);
+        }
         let playing = matches!(self.model.page, Page::Player | Page::Editor);
         if playing {
             media::sync_player_state(self);
@@ -354,7 +339,7 @@ impl App {
 
     /// Springs need every frame while they move; at rest nothing ticks.
     fn keep_frame_clock(&mut self) {
-        let animating = self.renderer.is_animating() || self.fullscreen_renderer.is_animating();
+        let animating = self.renderer.is_animating() || self.controls_renderer.is_animating();
         if animating && self.frame_clock.is_none() {
             self.frame_clock = Some(self.surface.add_tick_callback(|surface, _| {
                 surface.queue_draw();
@@ -367,6 +352,6 @@ impl App {
         if advanced && self.frame_clock.is_none() {
             self.surface.queue_draw();
         }
-        self.fullscreen_renderer.advance_motion();
+        self.controls_renderer.advance_motion();
     }
 }

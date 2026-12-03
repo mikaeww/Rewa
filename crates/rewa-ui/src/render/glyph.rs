@@ -25,21 +25,17 @@ pub(crate) enum Glyph {
     Star,
     StarFilled,
     External,
-    Pencil,
     Play,
     Pause,
     ChevronLeft,
     ChevronRight,
     Fullscreen,
-    ChevronDown,
     Close,
     Sidebar,
     Check,
     Record,
     Info,
     UpDown,
-    Undo,
-    Redo,
     Muted,
 }
 
@@ -126,13 +122,24 @@ impl Renderer {
 
         match glyph {
             Glyph::Library => {
-                rounded(3.4, 5.4, 20.6, 18.6, 3.4)?;
-                path(&[(10.4, 9.4), (14.6, 12.0), (10.4, 14.6)], true)?;
+                rounded(2.8, 4.8, 21.2, 19.2, 3.2)?;
+                path(&[(9.8, 8.4), (15.6, 12.0), (9.8, 15.6)], true)?;
             }
             Glyph::Collections => {
-                rounded(3.4, 8.6, 20.6, 20.0, 2.8)?;
-                path(&[(6.4, 5.8), (17.6, 5.8)], false)?;
-                path(&[(8.8, 3.2), (15.2, 3.2)], false)?;
+                // square.on.square: a front card with a second one behind it
+                rounded(2.8, 8.2, 17.0, 21.2, 2.8)?;
+                path(
+                    &[
+                        (7.0, 8.2),
+                        (7.0, 4.6),
+                        (8.6, 3.0),
+                        (19.6, 3.0),
+                        (21.2, 4.6),
+                        (21.2, 15.6),
+                        (17.0, 15.6),
+                    ],
+                    false,
+                )?;
             }
             Glyph::Settings => {
                 // gear.shape: eight squared teeth around a hub
@@ -153,9 +160,9 @@ impl Renderer {
                 circle(12.0, 12.0, 2.9)?;
             }
             Glyph::Folder => {
-                rounded(3.4, 7.6, 20.6, 19.0, 2.4)?;
+                rounded(2.8, 7.0, 21.2, 19.8, 2.6)?;
                 path(
-                    &[(3.8, 9.0), (3.8, 6.2), (4.8, 5.2), (9.0, 5.2), (10.8, 7.6)],
+                    &[(3.2, 8.4), (3.2, 5.8), (4.6, 4.4), (9.4, 4.4), (11.6, 7.0)],
                     false,
                 )?;
             }
@@ -269,9 +276,6 @@ impl Renderer {
             Glyph::ChevronRight => {
                 path(&[(9.4, 5.6), (15.4, 12.0), (9.4, 18.4)], false)?;
             }
-            Glyph::ChevronDown => {
-                path(&[(5.6, 9.4), (12.0, 15.4), (18.4, 9.4)], false)?;
-            }
             Glyph::Close => {
                 path(&[(7.8, 7.8), (16.2, 16.2)], false)?;
                 path(&[(16.2, 7.8), (7.8, 16.2)], false)?;
@@ -292,18 +296,6 @@ impl Renderer {
                 path(&[(12.0, 11.0), (12.0, 16.2)], false)?;
                 dot(12.0, 7.9, 1.2)?;
             }
-            Glyph::Undo => {
-                path(&[(8.6, 6.0), (4.8, 9.8), (8.6, 13.6)], false)?;
-                path(&[(4.8, 9.8), (14.4, 9.8)], false)?;
-                arc((14.4, 9.8), (14.4, 18.6), 4.4)?;
-                path(&[(14.4, 18.6), (9.0, 18.6)], false)?;
-            }
-            Glyph::Redo => {
-                path(&[(15.4, 6.0), (19.2, 9.8), (15.4, 13.6)], false)?;
-                path(&[(19.2, 9.8), (9.6, 9.8)], false)?;
-                arc((9.6, 18.6), (9.6, 9.8), 4.4)?;
-                path(&[(9.6, 18.6), (15.0, 18.6)], false)?;
-            }
             Glyph::Muted => {
                 path(
                     &[
@@ -322,19 +314,6 @@ impl Renderer {
             Glyph::UpDown => {
                 path(&[(7.6, 9.4), (12.0, 5.0), (16.4, 9.4)], false)?;
                 path(&[(7.6, 14.6), (12.0, 19.0), (16.4, 14.6)], false)?;
-            }
-            Glyph::Pencil => {
-                path(
-                    &[
-                        (5.2, 18.8),
-                        (6.8, 14.2),
-                        (16.4, 4.6),
-                        (19.4, 7.6),
-                        (9.8, 17.2),
-                    ],
-                    true,
-                )?;
-                path(&[(6.8, 14.2), (9.8, 17.2)], false)?;
             }
             Glyph::Fullscreen => {
                 path(&[(4.4, 9.8), (4.4, 4.4), (9.8, 4.4)], false)?;

@@ -12,15 +12,7 @@ impl Renderer {
         width: f32,
         height: f32,
     ) -> Result<(), String> {
-        let target = sidebar_width(model.sidebar_collapsed);
-        let now = Instant::now();
-        let reduced = self.reduced_motion;
-        let motion = self.sidebar_motion.get_or_insert_with(|| {
-            rewa_shell::motion::Motion::with_curve(target, rewa_shell::motion::Curve::Glide)
-        });
-        motion.retarget(target, now, reduced);
-        self.rail = motion.value(now);
-        self.navigation_was_moving |= motion.active(now);
+        self.rail = SIDEBAR_WIDTH;
         self.render_sidebar(model, height)?;
         let stage = rect(
             self.rail,
@@ -38,12 +30,16 @@ impl Renderer {
         // Pages take their final layout at once and slide with the rail as one piece,
         // so the grid never reflows mid-fold; preview and editor stay put because
         // their video is a child window that already sits at the final spot.
-        let left = target + CONTENT_PADDING;
+        let left = SIDEBAR_WIDTH + CONTENT_PADDING;
         let right = width - CONTENT_PADDING;
         let chrome = page_has_chrome(model.page);
         let top = if chrome { content_top() } else { 0.0 };
         let bottom = content_bottom(height, chrome);
-        let shift = if chrome { self.rail - target } else { 0.0 };
+        let shift = if chrome {
+            self.rail - SIDEBAR_WIDTH
+        } else {
+            0.0
+        };
         self.push_clip(stage)?;
         self.snapshot().save();
         self.snapshot()
@@ -67,77 +63,42 @@ impl Renderer {
 
     pub(crate) fn render_sidebar(&mut self, model: &UiModel, height: f32) -> Result<(), String> {
         let rail = self.rail;
-        // 0 while collapsed, 1 while expanded; labels fade with it while the edge clips them
-        let reveal = self.sidebar_reveal();
         self.fill(rect(0.0, 0.0, rail, height), self.palette.rail, 0.0)?;
         self.push_clip(rect(0.0, 0.0, rail, height))?;
-        let painted = self.render_sidebar_content(model, height, rail, reveal);
+        let painted = self.render_sidebar_content(model, height, rail);
         self.pop_clip();
         painted
     }
 
-    pub(crate) fn sidebar_reveal(&self) -> f32 {
-        ((self.rail - SIDEBAR_COLLAPSED_WIDTH) / (SIDEBAR_WIDTH - SIDEBAR_COLLAPSED_WIDTH))
-            .clamp(0.0, 1.0)
-    }
-
+    /// The rail: the ghost at the top leads home, icons for the destinations below it,
+    /// the replay dot and record button at the foot, Settings last.
     pub(crate) fn render_sidebar_content(
         &mut self,
         model: &UiModel,
         height: f32,
         rail: f32,
-        reveal: f32,
     ) -> Result<(), String> {
-        // the door keeps one spot in both states: centred in the collapsed rail
-        self.door(
-            rect(
-                SIDEBAR_COLLAPSED_WIDTH / 2.0 - 13.0,
-                14.0,
-                SIDEBAR_COLLAPSED_WIDTH / 2.0 + 13.0,
-                40.0,
+        // the app icon rather than the bare ghost, which the light themes would swallow
+        let logo = rect(rail / 2.0 - 12.0, 15.0, rail / 2.0 + 12.0, 39.0);
+        self.draw_app_icon(logo)?;
+        self.hits.push(HitRegion {
+            rect: rect(
+                logo.left - 8.0,
+                logo.top - 8.0,
+                logo.right + 8.0,
+                logo.bottom + 8.0,
             ),
-            Glyph::Sidebar,
-            false,
-            Action::ToggleSidebar,
-        )?;
-        if reveal > 0.0 {
-            // lowercase without ascenders sits low in its line box, so the word rises 2 px
-            // to share the door's centre; it starts where the row labels start
-            // the ghost takes the label column, the word follows at the row gap, both
-            // centred on the door (lowercase sits low, so the word rises 2 px)
-            let ghost = rect(
-                SIDEBAR_ICON_LEFT + 26.0,
-                17.0,
-                SIDEBAR_ICON_LEFT + 46.0,
-                37.0,
-            );
-            self.draw_ghost(ghost, reveal);
-            let brand = rect(ghost.right + 7.0, 12.0, rail - 12.0, 38.0);
-            self.text(
-                "rewa",
-                brand,
-                &self.brand.clone(),
-                mix(self.palette.rail, self.palette.primary, reveal),
-            )?;
-            let word = self.measure("rewa", &self.brand);
-            self.hits.push(HitRegion {
-                rect: rect(ghost.left - 4.0, 14.0, brand.left + word + 4.0, 40.0),
-                action: Action::Home,
-            });
-        }
+            action: Action::Home,
+        });
 
         let navigation = [
-            (Some(Page::Library), Glyph::Library, self.strings.clips),
-            (
-                Some(Page::Collections),
-                Glyph::Collections,
-                self.strings.collections,
-            ),
-            (None, Glyph::Folder, self.strings.open_folder),
+            (Some(Page::Library), Glyph::Library),
+            (Some(Page::Collections), Glyph::Collections),
+            (None, Glyph::Folder),
         ];
         let settings_top = height - 14.0 - NAVIGATION_HEIGHT;
         // The selection pill travels between destinations on the glide spring;
-        // labels and hit regions stay put, also while a move is interrupted.
+        // icons and hit regions stay put, also while a move is interrupted.
         let selected_page = if matches!(model.page, Page::Player | Page::Editor) {
             model.previous_page
         } else {
@@ -165,13 +126,12 @@ impl Renderer {
             self.palette.surface_raised,
             RADIUS_SMALL + 1.0,
         )?;
-        for (offset, (page, glyph, label)) in navigation.iter().enumerate() {
+        for (offset, (page, glyph)) in navigation.iter().enumerate() {
             let active = page.is_some_and(|page| selected_page == page);
             let action = page.map_or(Action::OpenClipsFolder, Action::Navigate);
             self.sidebar_item(
                 NAVIGATION_TOP + offset as f32 * NAVIGATION_PITCH,
                 *glyph,
-                label,
                 active,
                 action,
             )?;
@@ -181,7 +141,6 @@ impl Renderer {
         self.sidebar_item(
             settings_top,
             Glyph::Settings,
-            self.strings.settings,
             model.page == Page::Settings,
             Action::Navigate(Page::Settings),
         )
@@ -191,11 +150,9 @@ impl Renderer {
         &mut self,
         top: f32,
         glyph: Glyph,
-        label: &str,
         active: bool,
         action: Action,
     ) -> Result<(), String> {
-        let reveal = self.sidebar_reveal();
         let area = rect(
             SIDEBAR_ROW_INSET,
             top,
@@ -219,113 +176,37 @@ impl Renderer {
                 },
             )
         };
-        self.glyph(
-            glyph,
-            rect(
-                SIDEBAR_ICON_LEFT,
-                area.top + 7.0,
-                SIDEBAR_ICON_LEFT + 16.0,
-                area.bottom - 7.0,
-            ),
-            tone,
-        )?;
-        if reveal > 0.0 {
-            self.text(
-                label,
-                rect(
-                    SIDEBAR_ICON_LEFT + 26.0,
-                    area.top,
-                    area.right - 8.0,
-                    area.bottom,
-                ),
-                &self.body.clone(),
-                mix(self.palette.rail, tone, reveal),
-            )?;
-        }
+        self.glyph(glyph, sidebar_icon(area), tone)?;
         self.hits.push(HitRegion { rect: area, action });
         Ok(())
     }
 
-    /// Replay state and the save action live at the foot of the sidebar, so every
-    /// page can save without a toolbar; the state row opens the capture popover.
     pub(crate) fn render_replay_block(
         &mut self,
         model: &UiModel,
         bottom: f32,
     ) -> Result<(), String> {
         let rail = self.rail;
-        let reveal = self.sidebar_reveal();
         let live = model.daemon.is_recording();
         let save = rect(
             SIDEBAR_ROW_INSET,
-            bottom - 30.0,
+            bottom - NAVIGATION_HEIGHT,
             rail - SIDEBAR_ROW_INSET,
             bottom,
         );
         let status = rect(
             SIDEBAR_ROW_INSET,
-            save.top - 44.0,
+            save.top - 8.0 - NAVIGATION_HEIGHT,
             rail - SIDEBAR_ROW_INSET,
             save.top - 8.0,
         );
         let status_action = Action::ToggleCapturePanel;
-        let status_hovered = self.is_hovered(&status_action);
         if model.capture_panel_open {
             self.tint(status, 0.07, RADIUS_SMALL + 1.0)?;
-        } else if status_hovered {
+        } else if self.is_hovered(&status_action) {
             self.tint(status, 0.06 * self.hover_amount(1.0), RADIUS_SMALL + 1.0)?;
         }
-        self.status_dot(SIDEBAR_COLLAPSED_WIDTH / 2.0, status.top + 18.0, live)?;
-        if reveal > 0.0 {
-            let fade = |renderer: &Self, tone: u32| mix(renderer.palette.rail, tone, reveal);
-            self.text(
-                model.daemon.toolbar_headline(self.strings),
-                rect(
-                    SIDEBAR_ICON_LEFT + 26.0,
-                    status.top + 3.0,
-                    status.right - 28.0,
-                    status.top + 22.0,
-                ),
-                &self.body.clone(),
-                fade(self, self.palette.primary),
-            )?;
-            let seconds = model
-                .daemon
-                .buffered_seconds
-                .min(model.config.capture.duration_seconds);
-            self.text(
-                &self.strings.buffered_seconds(seconds),
-                rect(
-                    SIDEBAR_ICON_LEFT + 26.0,
-                    status.top + 20.0,
-                    status.right - 28.0,
-                    status.bottom - 2.0,
-                ),
-                &self.small.clone(),
-                fade(self, self.palette.muted),
-            )?;
-            self.glyph(
-                if model.capture_panel_open {
-                    Glyph::ChevronDown
-                } else {
-                    Glyph::ChevronRight
-                },
-                rect(
-                    status.right - 22.0,
-                    status.top + 12.0,
-                    status.right - 10.0,
-                    status.bottom - 12.0,
-                ),
-                fade(
-                    self,
-                    if status_hovered || model.capture_panel_open {
-                        self.palette.secondary
-                    } else {
-                        self.palette.muted
-                    },
-                ),
-            )?;
-        }
+        self.status_dot(rail / 2.0, (status.top + status.bottom) / 2.0, live)?;
         self.hits.push(HitRegion {
             rect: status,
             action: status_action,
@@ -351,36 +232,7 @@ impl Renderer {
         } else {
             self.palette.accent_text
         };
-        let ground = if model.replay_pending {
-            self.palette.rail
-        } else {
-            self.palette.accent
-        };
-        // the record mark holds the collapsed button, the words take over as it widens
-        if reveal < 1.0 {
-            self.glyph(
-                Glyph::Record,
-                rect(
-                    SIDEBAR_ICON_LEFT,
-                    save.top + 7.0,
-                    SIDEBAR_ICON_LEFT + 16.0,
-                    save.bottom - 7.0,
-                ),
-                mix(ground, ink, 1.0 - reveal),
-            )?;
-        }
-        if reveal > 0.0 {
-            self.text(
-                if model.replay_pending {
-                    self.strings.saving
-                } else {
-                    self.strings.save_clip
-                },
-                save,
-                &self.button.clone(),
-                mix(ground, ink, reveal),
-            )?;
-        }
+        self.glyph(Glyph::Record, sidebar_icon(save), ink)?;
         if !model.replay_pending {
             self.hits.push(HitRegion { rect: save, action });
         }

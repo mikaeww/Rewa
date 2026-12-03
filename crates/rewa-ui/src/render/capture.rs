@@ -16,11 +16,7 @@ impl Renderer {
         let rows = 4.0;
         let panel_height =
             16.0 + 40.0 + rows * CAPTURE_ROW_HEIGHT + 17.0 + 3.0 * CAPTURE_ROW_HEIGHT + 10.0;
-        let (left, bottom) = if model.sidebar_collapsed {
-            (rail + 8.0, height - 14.0 - NAVIGATION_HEIGHT - 12.0)
-        } else {
-            (10.0, height - 14.0 - NAVIGATION_HEIGHT - 12.0 - 30.0 - 52.0)
-        };
+        let (left, bottom) = (rail + 8.0, height - 14.0 - NAVIGATION_HEIGHT - 12.0);
         let panel = rect(
             left,
             (bottom - panel_height).max(12.0),

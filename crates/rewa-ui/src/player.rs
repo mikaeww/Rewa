@@ -6,7 +6,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use gtk::prelude::*;
-use gtk::{gdk, gio};
+use gtk::{gdk, gio, glib};
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct PlayerSnapshot {
@@ -23,6 +23,10 @@ pub struct Player {
     media: gtk::MediaFile,
     loaded: bool,
     seek: Rc<Cell<SeekState>>,
+    /// Repainted for every new frame, as the Windows child window repaints itself.
+    surface: glib::WeakRef<gtk::Widget>,
+    /// Repainted when the stream changes, for the fullscreen playback row.
+    controls: glib::WeakRef<gtk::Widget>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -36,10 +40,20 @@ struct SeekState {
 const MICROSECONDS: f64 = 1_000_000.0;
 
 impl Player {
-    pub fn new() -> Self {
+    pub fn new(surface: &impl IsA<gtk::Widget>, controls: &impl IsA<gtk::Widget>) -> Self {
+        Self {
+            // a placeholder until the first clip opens with its own
+            media: gtk::MediaFile::new(),
+            loaded: false,
+            seek: Rc::default(),
+            surface: surface.as_ref().downgrade(),
+            controls: controls.as_ref().downgrade(),
+        }
+    }
+
+    fn new_media(&self) -> gtk::MediaFile {
         let media = gtk::MediaFile::new();
-        let seek = Rc::new(Cell::new(SeekState::default()));
-        let state = Rc::clone(&seek);
+        let state = Rc::clone(&self.seek);
         media.connect_seeking_notify(move |media| {
             if media.is_seeking() {
                 return;
@@ -53,11 +67,19 @@ impl Player {
                 None => state.set(SeekState::default()),
             }
         });
-        Self {
-            media,
-            loaded: false,
-            seek,
-        }
+        let surface = self.surface.clone();
+        media.connect_invalidate_contents(move |_| {
+            if let Some(surface) = surface.upgrade() {
+                surface.queue_draw();
+            }
+        });
+        let controls = self.controls.clone();
+        media.connect_notify_local(None, move |_, _| {
+            if let Some(controls) = controls.upgrade() {
+                controls.queue_draw();
+            }
+        });
+        media
     }
 
     /// The video as GTK paints it; its contents change as frames arrive.
@@ -65,13 +87,12 @@ impl Player {
         self.media.clone().upcast()
     }
 
-    pub fn media(&self) -> &gtk::MediaFile {
-        &self.media
-    }
-
     /// Opens a clip and starts it as soon as it is ready, like the Windows player.
     pub fn open(&mut self, path: &Path, volume_percent: u8) -> Result<(), String> {
-        self.seek.set(SeekState::default());
+        self.close();
+        // GTK keeps the first file's duration and prepared state when a MediaFile
+        // gets a second file, so every clip gets its own
+        self.media = self.new_media();
         self.media.set_file(Some(&gio::File::for_path(path)));
         self.media
             .set_volume(f64::from(volume_percent.min(100)) / 100.0);

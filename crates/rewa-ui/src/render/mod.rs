@@ -36,10 +36,9 @@ use pages::{LineControl, library_layout};
 use painter::{Alignment, Font, Palette, mix};
 
 pub(crate) use layout::{
-    FULLSCREEN_HEADER_HEIGHT, LogicalRect, editor_player_bounds, editor_timeline_fraction,
-    editor_timeline_rail, folder_column_contains, folder_column_overflow, folder_width_at,
-    fullscreen_picture, fullscreen_timeline_rail, fullscreen_volume_rail, player_bounds,
-    player_timeline_rail, player_volume_rail, settings_audio_gain_rail, settings_gain_percent,
+    LogicalRect, PLAYER_CONTROLS_HEIGHT, controls_layout, controls_picture, editor_player_bounds,
+    editor_timeline_fraction, editor_timeline_rail, folder_column_contains, folder_column_overflow,
+    folder_width_at, player_bounds, settings_audio_gain_rail, settings_gain_percent,
 };
 pub(crate) use pages::clips_overflow;
 pub(crate) use painter::palette_for;
@@ -59,7 +58,6 @@ pub struct Renderer {
     hover_strength: f32,
     page_title: Font,
     section: Font,
-    brand: Font,
     heading: Font,
     heading_center: Font,
     caption: Font,
@@ -72,7 +70,6 @@ pub struct Renderer {
     body_center: Font,
     body_wrap: Font,
     button: Font,
-    button_leading: Font,
     hits: Vec<HitRegion>,
     images: Images,
     /// The clip video, drawn where the Windows player child window sits.
@@ -82,11 +79,13 @@ pub struct Renderer {
     hover_progress: f32,
     reduced_motion: bool,
     navigation_motion: Option<rewa_shell::motion::Motion>,
-    sidebar_motion: Option<rewa_shell::motion::Motion>,
     rail: f32,
     navigation_was_moving: bool,
     hover_started: Instant,
     toggle_motions: HashMap<&'static str, rewa_shell::motion::Motion>,
+    volume_motion: Option<rewa_shell::motion::Motion>,
+    /// The rail being dragged; it keeps its lit look and the level its slider while the pointer strays off.
+    held: Option<Action>,
 }
 
 impl Renderer {
@@ -111,7 +110,6 @@ impl Renderer {
             hover_strength: 1.0,
             page_title: font(22.0, true, Alignment::Leading),
             section: font(14.0, true, Alignment::Leading),
-            brand: font(14.5, true, Alignment::Leading),
             heading: font(17.0, true, Alignment::Leading),
             heading_center: font(17.0, true, Alignment::Center),
             caption: font(11.5, true, Alignment::Leading),
@@ -124,7 +122,6 @@ impl Renderer {
             body_center: font(13.0, false, Alignment::Center),
             body_wrap: font(13.0, false, Alignment::Leading).wrapping(),
             button: font(12.5, true, Alignment::Center),
-            button_leading: font(12.5, true, Alignment::Leading),
             hits: Vec::new(),
             images: Images::new(thumbnail_directory),
             video: None,
@@ -133,11 +130,12 @@ impl Renderer {
             hover_progress: 0.0,
             reduced_motion,
             navigation_motion: None,
-            sidebar_motion: None,
             rail: SIDEBAR_WIDTH,
             navigation_was_moving: false,
             hover_started: Instant::now(),
             toggle_motions: HashMap::new(),
+            volume_motion: None,
+            held: None,
         }
     }
 
@@ -173,26 +171,33 @@ impl Renderer {
         painted
     }
 
-    pub fn paint_fullscreen_controls(
+    /// The controls strip over the video; the widget beneath stays clear, so the
+    /// video shows through its shade.
+    pub fn paint_player_controls(
         &mut self,
         snapshot: &gtk::Snapshot,
         model: &UiModel,
         width: f32,
         height: f32,
-        picture: LogicalRect,
     ) -> Result<(), String> {
-        self.begin(snapshot, model, width, height);
-        let painted = self.render_fullscreen_controls(model, width as u32, height as u32, picture);
+        self.prepare(snapshot, model);
+        // the strip stands on video, so it keeps the dark ink in every theme
+        self.palette = palette_for(Theme::Dark);
+        let painted = self.render_player_controls(model, width, height);
         self.snapshot = None;
         painted
     }
 
     fn begin(&mut self, snapshot: &gtk::Snapshot, model: &UiModel, width: f32, height: f32) {
+        self.prepare(snapshot, model);
+        let _ = self.fill(rect(0.0, 0.0, width, height), self.palette.canvas, 0.0);
+    }
+
+    fn prepare(&mut self, snapshot: &gtk::Snapshot, model: &UiModel) {
         self.apply_appearance(model);
         self.hits.clear();
         self.images.begin_frame();
         self.snapshot = Some(snapshot.clone());
-        let _ = self.fill(rect(0.0, 0.0, width, height), self.palette.canvas, 0.0);
     }
 
     pub(crate) fn measure(&self, value: &str, format: &Font) -> f32 {
@@ -243,6 +248,10 @@ impl Renderer {
 
     pub fn hovered(&self) -> Option<&Action> {
         self.hovered.as_ref()
+    }
+
+    pub fn hold(&mut self, held: Option<Action>) {
+        self.held = held;
     }
 
     pub fn is_animating(&self) -> bool {
@@ -324,17 +333,15 @@ impl Renderer {
     ) -> Result<(), String> {
         if fullscreen && model.page == Page::Player {
             // the video is a disabled child, so its clicks land here and pause or play
+            let display = rect(0.0, 0.0, width as f32, height as f32);
             self.hits.push(HitRegion {
-                rect: rect(0.0, FULLSCREEN_HEADER_HEIGHT, width as f32, height as f32),
+                rect: display,
                 action: Action::PlayPause,
             });
+            self.fill(display, 0x000000, 0.0)?;
             if let Some(video) = self.video.clone() {
-                self.video_into(
-                    &video,
-                    rect(0.0, FULLSCREEN_HEADER_HEIGHT, width as f32, height as f32),
-                );
+                self.video_into(&video, display);
             }
-            self.render_fullscreen_header(width as f32)?;
             return Ok(());
         }
         self.render_shell(model, width as f32, height as f32)?;

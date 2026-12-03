@@ -9,8 +9,8 @@ use gtk::prelude::*;
 use gtk::{graphene, gsk};
 use rewa_core::config::Theme;
 
-use crate::model::{Page, SettingsSection, UiModel};
-use crate::render::Renderer;
+use crate::model::{Action, Page, SettingsSection, UiModel};
+use crate::render::{PLAYER_CONTROLS_HEIGHT, Renderer, controls_layout, controls_picture};
 
 pub fn render(arguments: &[String]) -> Result<(), String> {
     let [output, rest @ ..] = arguments else {
@@ -65,6 +65,28 @@ fn paint(
 ) -> Result<gsk::RenderNode, String> {
     let snapshot = gtk::Snapshot::new();
     renderer.paint(&snapshot, model, width, height, false)?;
+    if model.page == Page::Player && model.active_clip.is_some() {
+        // the strip is its own widget in the window; here it lands over the picture's foot,
+        // with the pointer resting on the sound door so the level shows open
+        let picture = controls_picture(model, width as u32, height as u32, false);
+        let strip_width = picture.right - picture.left;
+        let strip_height = PLAYER_CONTROLS_HEIGHT;
+        let sound = controls_layout(strip_width).sound;
+        snapshot.save();
+        snapshot.translate(&graphene::Point::new(
+            picture.left,
+            picture.bottom - strip_height,
+        ));
+        renderer.paint_player_controls(&snapshot, model, strip_width, strip_height)?;
+        if renderer.hovered() != Some(&Action::ToggleMute) {
+            renderer.update_hover(
+                (sound.left + sound.right) / 2.0,
+                (sound.top + sound.bottom) / 2.0,
+            );
+            renderer.paint_player_controls(&snapshot, model, strip_width, strip_height)?;
+        }
+        snapshot.restore();
+    }
     snapshot
         .to_node()
         .ok_or_else(|| "nothing was painted".into())
@@ -92,7 +114,19 @@ fn apply(
     match argument {
         "clips" => model.page = Page::Library,
         "collections" => model.page = Page::Collections,
-        "folded" => model.sidebar_collapsed = true,
+        "player" => model.open_clip(0),
+        "editor" => {
+            model.open_clip(0);
+            if model.edit_active_clip() {
+                model.apply_editor_timing(rewa_core::trim::ClipTiming {
+                    duration: Duration::from_secs(30),
+                    keyframes: Vec::new(),
+                });
+                model.set_editor_start(200);
+                model.set_editor_end(800);
+                model.player_position_seconds = 12.0;
+            }
+        }
         "capture" => model.capture_panel_open = true,
         "filters" => model.filter_panel_open = true,
         "general" | "recording" | "audio" | "storage" | "about" => {

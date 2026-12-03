@@ -220,7 +220,7 @@ fn drag_clips_out(app: &mut App, paths: &[PathBuf], x: f32, y: f32) {
         return;
     }
     let started = (|| {
-        let device = app.pointer_device.clone()?;
+        let device = app.press.as_ref()?.device()?;
         let native = app.surface.native()?;
         let surface = native.surface()?;
         let (offset_x, offset_y) = native.surface_transform();
@@ -239,7 +239,13 @@ fn drag_clips_out(app: &mut App, paths: &[PathBuf], x: f32, y: f32) {
         )
     })();
     match started {
-        Some(drag) => app.outgoing_drag = Some(drag),
+        Some(drag) => {
+            // the release lands in the drop target, so the press would stay held and eat the next clicks
+            if let Some(press) = &app.press {
+                press.reset();
+            }
+            app.outgoing_drag = Some(drag);
+        }
         None => {
             app.model.notice = Some(app.model.strings().notice_cannot_drag.to_owned());
         }

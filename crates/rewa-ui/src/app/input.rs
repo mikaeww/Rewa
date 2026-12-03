@@ -1,4 +1,4 @@
-//! Pointer input on the main surface and the fullscreen controls: hit testing,
+//! Pointer input on the main surface and the player controls: hit testing,
 //! hover, drags of sliders, handles, clips and text carets, and the wheel.
 
 use std::cell::RefCell;
@@ -10,9 +10,9 @@ use gtk::prelude::*;
 use super::{App, library, media};
 use crate::model::{Action, ClipContextMenu, Page};
 use crate::render::{
-    clips_overflow, editor_timeline_fraction, editor_timeline_rail, folder_column_contains,
-    folder_column_overflow, folder_width_at, fullscreen_timeline_rail, fullscreen_volume_rail,
-    player_timeline_rail, player_volume_rail, settings_audio_gain_rail, settings_gain_percent,
+    clips_overflow, controls_layout, controls_picture, editor_timeline_fraction,
+    editor_timeline_rail, folder_column_contains, folder_column_overflow, folder_width_at,
+    settings_audio_gain_rail, settings_gain_percent,
 };
 
 /// A wheel notch scrolls this far, as on Windows.
@@ -22,12 +22,10 @@ const LIBRARY_WHEEL_STEP: f32 = 104.0;
 pub(crate) enum SliderDrag {
     DesktopGain,
     MicrophoneGain,
-    PlayerSeek,
-    PlayerVolume,
     EditorPlayhead,
     FolderColumn,
-    FullscreenSeek,
-    FullscreenVolume,
+    ControlsSeek,
+    ControlsVolume,
 }
 
 #[derive(Clone, Copy)]
@@ -46,7 +44,7 @@ pub(super) fn install(app: &Rc<RefCell<App>>) {
     let weak = Rc::downgrade(app);
     primary.connect_pressed(move |gesture, _, x, y| {
         with(&weak, |app| {
-            app.pointer_device = gesture.device();
+            app.press = Some(gesture.clone());
             let extend = gesture
                 .current_event_state()
                 .contains(gdk::ModifierType::SHIFT_MASK);
@@ -74,6 +72,9 @@ pub(super) fn install(app: &Rc<RefCell<App>>) {
     motion.connect_leave(move |_| {
         with(&weak, |app| {
             app.pointer = None;
+            if !app.fullscreen {
+                app.controls_until = None;
+            }
             if app.renderer.clear_hover() {
                 app.redraw();
             }
@@ -90,7 +91,7 @@ pub(super) fn install(app: &Rc<RefCell<App>>) {
     });
     surface.add_controller(scroll);
 
-    install_fullscreen_controls(app, &controls);
+    install_controls(app, &controls);
 }
 
 /// Runs `handler` on the app unless it is gone or already borrowed by a callback
@@ -105,7 +106,7 @@ pub(super) fn with(weak: &std::rc::Weak<RefCell<App>>, handler: impl FnOnce(&mut
 
 fn left_down(app: &mut App, x: f32, y: f32, extend: bool) {
     app.surface.grab_focus();
-    media::reveal_fullscreen_controls(app);
+    media::reveal_controls(app);
     let hit = app.renderer.hit_test(x, y);
     close_floating_panels(app, hit.as_ref());
     app.clip_drag = if matches!(app.model.page, Page::Library | Page::Collections) {
@@ -123,14 +124,9 @@ fn left_down(app: &mut App, x: f32, y: f32, extend: bool) {
         Some(Action::DragEditorEnd) => Some(media::EditorDrag::End),
         _ => None,
     };
-    app.editor_drag_origin = app
-        .editor_drag
-        .map(|_| (app.model.editor_start, app.model.editor_end));
     app.slider_drag = match hit.as_ref() {
         Some(Action::DragDesktopGain) => Some(SliderDrag::DesktopGain),
         Some(Action::DragMicrophoneGain) => Some(SliderDrag::MicrophoneGain),
-        Some(Action::DragPlayerSeek) => Some(SliderDrag::PlayerSeek),
-        Some(Action::DragPlayerVolume) => Some(SliderDrag::PlayerVolume),
         Some(Action::DragEditorPlayhead) => Some(SliderDrag::EditorPlayhead),
         Some(Action::DragFolderDivider) => Some(SliderDrag::FolderColumn),
         _ => None,
@@ -158,7 +154,7 @@ fn left_down(app: &mut App, x: f32, y: f32, extend: bool) {
             media::update_editor_drag(app, x, true);
         }
         if app.slider_drag.is_some() {
-            update_slider_drag(app, x, y, true);
+            update_slider_drag(app, x, true);
         }
         app.redraw();
     }
@@ -215,8 +211,11 @@ fn close_floating_panels(app: &mut App, hit: Option<&Action>) {
 
 fn pointer_moved(app: &mut App, x: f32, y: f32) {
     app.pointer = Some((x, y));
-    if app.fullscreen {
-        media::reveal_fullscreen_controls(app);
+    if app.fullscreen || over_video(app, x, y) {
+        media::reveal_controls(app);
+    } else {
+        // off the clip the video shows plain, so the strip goes at once
+        app.controls_until = None;
     }
     let menu_highlight_changed = if let Some(Action::SelectSettingsOption(index)) =
         app.renderer.hit_test(x, y)
@@ -236,7 +235,7 @@ fn pointer_moved(app: &mut App, x: f32, y: f32) {
         library::update_clip_drag(app, x, y);
     }
     if app.slider_drag.is_some() {
-        update_slider_drag(app, x, y, false);
+        update_slider_drag(app, x, false);
     }
     if app.text_drag.is_some() {
         update_text_drag(app, x, y);
@@ -251,6 +250,18 @@ fn pointer_moved(app: &mut App, x: f32, y: f32) {
     {
         app.redraw();
     }
+}
+
+/// Whether the pointer rests on the preview's video, where moving brings the controls back.
+fn over_video(app: &App, x: f32, y: f32) -> bool {
+    app.model.page == Page::Player
+        && controls_picture(
+            &app.model,
+            app.width as u32,
+            app.height as u32,
+            app.fullscreen,
+        )
+        .contains(x, y)
 }
 
 fn update_cursor(app: &App) {
@@ -273,12 +284,9 @@ fn left_up(app: &mut App, x: f32, y: f32) {
     } else if app.editor_drag.is_some() {
         media::update_editor_drag(app, x, true);
         app.editor_drag = None;
-        if let Some(previous) = app.editor_drag_origin.take() {
-            app.model.commit_editor_trim_change(previous);
-        }
         app.redraw();
     } else if app.slider_drag.is_some() {
-        update_slider_drag(app, x, y, true);
+        update_slider_drag(app, x, true);
         if matches!(app.slider_drag, Some(SliderDrag::FolderColumn)) {
             super::menus::persist_appearance(&mut app.model);
         }
@@ -333,30 +341,19 @@ fn wheel(app: &mut App, delta: f32, pixels: bool) {
     }
 }
 
-pub(super) fn update_slider_drag(app: &mut App, x: f32, y: f32, settle: bool) {
+pub(super) fn update_slider_drag(app: &mut App, x: f32, settle: bool) {
     let Some(drag) = app.slider_drag else {
         return;
     };
     let (width, height) = (app.width as u32, app.height as u32);
     match drag {
         SliderDrag::DesktopGain => {
-            let rail = settings_audio_gain_rail(&app.model, width, height, 2);
+            let rail = settings_audio_gain_rail(width, height, 2);
             app.model.config.audio.desktop_gain_percent = settings_gain_percent(rail, x);
         }
         SliderDrag::MicrophoneGain => {
-            let rail = settings_audio_gain_rail(&app.model, width, height, 4);
+            let rail = settings_audio_gain_rail(width, height, 4);
             app.model.config.audio.microphone_gain_percent = settings_gain_percent(rail, x);
-        }
-        SliderDrag::PlayerSeek => {
-            let rail = player_timeline_rail(&app.model, width, height);
-            let fraction = ((x - rail.left) / (rail.right - rail.left).max(1.0)).clamp(0.0, 1.0);
-            media::seek_player(app, f64::from(fraction), settle);
-        }
-        SliderDrag::PlayerVolume => {
-            let rail = player_volume_rail(&app.model, width, height);
-            let fraction =
-                (1.0 - (y - rail.top) / (rail.bottom - rail.top).max(1.0)).clamp(0.0, 1.0);
-            media::set_player_volume(app, (fraction * 100.0).round() as u8);
         }
         SliderDrag::EditorPlayhead => {
             let Some(timing) = &app.model.editor_timing else {
@@ -371,9 +368,9 @@ pub(super) fn update_slider_drag(app: &mut App, x: f32, y: f32, settle: bool) {
             media::seek_editor_preview(app, position, settle);
         }
         SliderDrag::FolderColumn => {
-            app.model.config.appearance.folder_width = Some(folder_width_at(&app.model, x));
+            app.model.config.appearance.folder_width = Some(folder_width_at(x));
         }
-        SliderDrag::FullscreenSeek | SliderDrag::FullscreenVolume => {}
+        SliderDrag::ControlsSeek | SliderDrag::ControlsVolume => {}
     }
 }
 
@@ -394,20 +391,20 @@ fn update_text_drag(app: &mut App, x: f32, y: f32) {
     }
 }
 
-/// The controls strip over the fullscreen video: its own renderer and hit regions.
-fn install_fullscreen_controls(app: &Rc<RefCell<App>>, controls: &crate::surface::Surface) {
+/// The controls strip over the video: its own renderer and hit regions.
+fn install_controls(app: &Rc<RefCell<App>>, controls: &crate::surface::Surface) {
     let motion = gtk::EventControllerMotion::new();
     let weak = Rc::downgrade(app);
     motion.connect_motion(move |_, x, y| {
         with(&weak, |app| {
             app.pointer_over_controls = true;
-            media::reveal_fullscreen_controls(app);
-            let hover_changed = app.fullscreen_renderer.update_hover(x as f32, y as f32);
+            media::reveal_controls(app);
+            let hover_changed = app.controls_renderer.update_hover(x as f32, y as f32);
             if matches!(
                 app.slider_drag,
-                Some(SliderDrag::FullscreenSeek | SliderDrag::FullscreenVolume)
+                Some(SliderDrag::ControlsSeek | SliderDrag::ControlsVolume)
             ) {
-                update_fullscreen_slider_drag(app, x as f32, false);
+                update_controls_drag(app, x as f32, false);
             }
             if hover_changed || app.slider_drag.is_some() {
                 app.controls.queue_draw();
@@ -418,9 +415,8 @@ fn install_fullscreen_controls(app: &Rc<RefCell<App>>, controls: &crate::surface
     motion.connect_leave(move |_| {
         with(&weak, |app| {
             app.pointer_over_controls = false;
-            app.fullscreen_controls_until =
-                Some(std::time::Instant::now() + super::FULLSCREEN_CONTROLS_LIFETIME);
-            if app.fullscreen_renderer.clear_hover() {
+            app.controls_until = Some(std::time::Instant::now() + super::CONTROLS_LIFETIME);
+            if app.controls_renderer.clear_hover() {
                 app.controls.queue_draw();
             }
         });
@@ -432,14 +428,19 @@ fn install_fullscreen_controls(app: &Rc<RefCell<App>>, controls: &crate::surface
     let weak = Rc::downgrade(app);
     click.connect_pressed(move |_, _, x, y| {
         with(&weak, |app| {
-            media::reveal_fullscreen_controls(app);
-            app.slider_drag = match app.fullscreen_renderer.hit_test(x as f32, y as f32) {
-                Some(Action::DragPlayerSeek) => Some(SliderDrag::FullscreenSeek),
-                Some(Action::DragPlayerVolume) => Some(SliderDrag::FullscreenVolume),
+            media::reveal_controls(app);
+            app.slider_drag = match app.controls_renderer.hit_test(x as f32, y as f32) {
+                Some(Action::DragPlayerSeek) => Some(SliderDrag::ControlsSeek),
+                Some(Action::DragPlayerVolume) => Some(SliderDrag::ControlsVolume),
                 _ => None,
             };
             if app.slider_drag.is_some() {
-                update_fullscreen_slider_drag(app, x as f32, true);
+                app.controls_renderer.hold(match app.slider_drag {
+                    Some(SliderDrag::ControlsSeek) => Some(Action::DragPlayerSeek),
+                    Some(SliderDrag::ControlsVolume) => Some(Action::DragPlayerVolume),
+                    _ => None,
+                });
+                update_controls_drag(app, x as f32, true);
                 app.controls.queue_draw();
             }
         });
@@ -449,12 +450,13 @@ fn install_fullscreen_controls(app: &Rc<RefCell<App>>, controls: &crate::surface
         with(&weak, |app| {
             if matches!(
                 app.slider_drag,
-                Some(SliderDrag::FullscreenSeek | SliderDrag::FullscreenVolume)
+                Some(SliderDrag::ControlsSeek | SliderDrag::ControlsVolume)
             ) {
-                update_fullscreen_slider_drag(app, x as f32, true);
+                update_controls_drag(app, x as f32, true);
                 app.slider_drag = None;
+                app.controls_renderer.hold(None);
                 app.controls.queue_draw();
-            } else if let Some(action) = app.fullscreen_renderer.hit_test(x as f32, y as f32) {
+            } else if let Some(action) = app.controls_renderer.hit_test(x as f32, y as f32) {
                 super::actions::handle_action(app, action);
                 app.controls.queue_draw();
             }
@@ -463,22 +465,25 @@ fn install_fullscreen_controls(app: &Rc<RefCell<App>>, controls: &crate::surface
     controls.add_controller(click);
 }
 
-fn update_fullscreen_slider_drag(app: &mut App, x: f32, settle: bool) {
-    let width = app.width as u32;
-    let height = super::FULLSCREEN_CONTROLS_HEIGHT as u32;
+fn update_controls_drag(app: &mut App, x: f32, settle: bool) {
+    let picture = controls_picture(
+        &app.model,
+        app.width as u32,
+        app.height as u32,
+        app.fullscreen,
+    );
+    let layout = controls_layout(picture.right - picture.left);
+    let fraction = |rail: crate::render::LogicalRect| {
+        ((x - rail.left) / (rail.right - rail.left).max(1.0)).clamp(0.0, 1.0)
+    };
     match app.slider_drag {
-        Some(SliderDrag::FullscreenSeek) => {
-            let rail =
-                fullscreen_timeline_rail(&app.model, width, app.height as u32, height as f32);
-            let fraction = ((x - rail.left) / (rail.right - rail.left).max(1.0)).clamp(0.0, 1.0);
-            media::seek_player(app, f64::from(fraction), settle);
+        Some(SliderDrag::ControlsSeek) => {
+            media::seek_player(app, f64::from(fraction(layout.seek)), settle);
         }
-        Some(SliderDrag::FullscreenVolume) => {
-            let rail = fullscreen_volume_rail(width, height);
-            let fraction = ((x - rail.left) / (rail.right - rail.left).max(1.0)).clamp(0.0, 1.0);
-            media::set_player_volume(app, (fraction * 100.0).round() as u8);
+        Some(SliderDrag::ControlsVolume) => {
+            media::set_player_volume(app, (fraction(layout.volume) * 100.0).round() as u8);
         }
         _ => {}
     }
-    media::reveal_fullscreen_controls(app);
+    media::reveal_controls(app);
 }

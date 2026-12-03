@@ -9,28 +9,25 @@ use super::*;
 pub(crate) const RADIUS: f32 = 10.0;
 pub(crate) const RADIUS_SMALL: f32 = 8.0;
 pub(crate) const RADIUS_LARGE: f32 = 12.0;
-pub(crate) const SIDEBAR_WIDTH: f32 = 212.0;
-pub(crate) const SIDEBAR_COLLAPSED_WIDTH: f32 = 64.0;
+/// The rail never widens: icons only, the ghost on top.
+pub(crate) const SIDEBAR_WIDTH: f32 = 72.0;
 pub(crate) const CONTENT_PADDING: f32 = 28.0;
 /// Frame visible around the stage card on its three free sides.
 pub(crate) const STAGE_INSET: f32 = 8.0;
 pub(crate) const SIDEBAR_ROW_INSET: f32 = 12.0;
-/// Row icons share one column in both sidebar states, so nothing jumps while it folds.
-pub(crate) const SIDEBAR_ICON_LEFT: f32 = 24.0;
+pub(crate) const SIDEBAR_ICON_SIZE: f32 = 20.0;
+pub(crate) const SIDEBAR_ICON_LEFT: f32 = (SIDEBAR_WIDTH - SIDEBAR_ICON_SIZE) / 2.0;
 pub(crate) const LIBRARY_BODY_OFFSET: f32 = 58.0;
 pub(crate) const POPOVER_WIDTH: f32 = 304.0;
 /// Top of the video stage in preview and editor; the player child window uses it too.
 pub(crate) const PLAYER_TOP: f32 = STAGE_INSET + 22.0 + 54.0;
-/// Black band above the fullscreen video that holds the way back.
-pub(crate) const FULLSCREEN_HEADER_HEIGHT: f32 = 78.0;
 pub(crate) const CAPTURE_ROW_HEIGHT: f32 = 36.0;
 pub(crate) const FILTER_PANEL_WIDTH: f32 = 272.0;
 pub(crate) const CLIP_GAP: f32 = 18.0;
-pub(crate) const CLIP_META_HEIGHT: f32 = 48.0;
 pub(crate) const COMPACT_GAP: f32 = 10.0;
 pub(crate) const COMPACT_CARD_WIDTH: f32 = 150.0;
 pub(crate) const COMPACT_META_HEIGHT: f32 = 28.0;
-pub(crate) const CLIP_SECTION_HEADER: f32 = 34.0;
+pub(crate) const CLIP_SECTION_HEADER: f32 = 40.0;
 pub(crate) const CLIP_GROUP_GAP: f32 = 22.0;
 pub(crate) const CLIP_SCROLL_RESERVE: f32 = 14.0;
 pub(crate) const FILTER_ROW_PITCH: f32 = 56.0;
@@ -46,17 +43,15 @@ pub(crate) const SETTINGS_LINE_HEIGHT: f32 = 58.0;
 pub(crate) const SETTINGS_CONTENT_WIDTH: f32 = 640.0;
 pub(crate) const METER_WIDTH: f32 = 84.0;
 pub(crate) const NAVIGATION_TOP: f32 = 62.0;
-pub(crate) const NAVIGATION_HEIGHT: f32 = 30.0;
-pub(crate) const NAVIGATION_PITCH: f32 = 32.0;
-pub(crate) const EDITOR_BOTTOM_RESERVE: f32 = 226.0;
+pub(crate) const NAVIGATION_HEIGHT: f32 = 36.0;
+pub(crate) const NAVIGATION_PITCH: f32 = 40.0;
 /// Room under the preview's video for the playback row.
-pub(crate) const PLAYER_BOTTOM_RESERVE: f32 = 84.0;
-pub(crate) const PLAYER_ARROW_GUTTER: f32 = 48.0;
-/// Where the seek rail starts under the video, after play and the time.
-pub(crate) const PLAYER_RAIL_LEFT: f32 = 118.0;
-/// Middle of the playback row, measured from the foot of the video.
-pub(crate) const PLAYBACK_ROW_CENTER: f32 = 38.0;
-pub(crate) const EDITOR_TIMELINE_HEIGHT: f32 = 118.0;
+pub(crate) const PLAYER_BOTTOM_RESERVE: f32 = 36.0;
+/// The controls strip over the foot of the video, in the preview and in fullscreen.
+pub(crate) const PLAYER_CONTROLS_HEIGHT: f32 = 84.0;
+/// Room under the editor's video for its times row and the film strip.
+pub(crate) const EDITOR_BOTTOM_RESERVE: f32 = 148.0;
+pub(crate) const CONTROLS_INSET: f32 = 12.0;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct LogicalRect {
@@ -83,7 +78,7 @@ impl LogicalRect {
 
 pub(crate) fn player_bounds(model: &UiModel, width: u32, height: u32) -> LogicalRect {
     video_stage(
-        sidebar_width(model.sidebar_collapsed) + CONTENT_PADDING,
+        SIDEBAR_WIDTH + CONTENT_PADDING,
         width as f32 - CONTENT_PADDING,
         height as f32,
         model,
@@ -94,35 +89,32 @@ pub(crate) fn editor_player_bounds(model: &UiModel, width: u32, height: u32) -> 
     player_bounds(model, width, height)
 }
 
-/// The video stage of preview and editor; the player child window takes the same
-/// rectangle. The preview gives the video 85 % of the width, the clip arrows sit beside it.
+/// The video stage of preview and editor, 95 % of the width; the player child window
+/// takes the same rectangle.
 pub(crate) fn video_stage(left: f32, right: f32, height: f32, model: &UiModel) -> LogicalRect {
-    let (side, bottom) = if model.page == Page::Editor {
-        let detail = if right - left >= 960.0 { 300.0 } else { 0.0 };
-        ((0.0, detail), (height - EDITOR_BOTTOM_RESERVE).max(360.0))
+    let gutter = (right - left) * 0.025;
+    let bottom = if model.page == Page::Editor {
+        (height - EDITOR_BOTTOM_RESERVE).max(360.0)
     } else {
-        let gutter = ((right - left) * 0.075).max(PLAYER_ARROW_GUTTER);
-        (
-            (gutter, gutter),
-            (height - PLAYER_BOTTOM_RESERVE).max(390.0),
-        )
+        (height - PLAYER_BOTTOM_RESERVE).max(390.0)
     };
     fit_aspect(
-        rect(left + side.0, PLAYER_TOP, right - side.1, bottom),
+        rect(left + gutter, PLAYER_TOP, right - gutter, bottom),
         model.player_aspect_ratio,
     )
 }
 
 pub(crate) fn editor_timeline_rail(model: &UiModel, width: u32, height: u32) -> LogicalRect {
-    let left = sidebar_width(model.sidebar_collapsed) + CONTENT_PADDING;
-    let right = width as f32 - CONTENT_PADDING;
-    let stage = editor_player_bounds(model, width, height);
-    let timeline_top = stage.bottom + 92.0;
+    editor_track(editor_player_bounds(model, width, height))
+}
+
+/// The film strip under the editor's video, as wide as the picture.
+pub(crate) fn editor_track(stage: LogicalRect) -> LogicalRect {
     rect(
-        left + 24.0,
-        timeline_top + 34.0,
-        right - 24.0,
-        timeline_top + 94.0,
+        stage.left,
+        stage.bottom + 48.0,
+        stage.right,
+        stage.bottom + 120.0,
     )
 }
 
@@ -130,70 +122,70 @@ pub(crate) fn editor_timeline_fraction(rail: LogicalRect, x: f32) -> u16 {
     (((x - rail.left) / (rail.right - rail.left).max(1.0)).clamp(0.0, 1.0) * 1000.0).round() as u16
 }
 
-pub(crate) fn player_timeline_rail(model: &UiModel, width: u32, height: u32) -> LogicalRect {
-    let stage = player_bounds(model, width, height);
-    playback_rail(
-        stage.left,
-        stage.right,
-        stage.bottom + PLAYBACK_ROW_CENTER,
-        false,
-    )
-}
-
-/// Where the seek rail runs in a playback row; play sits before it, the doors after.
-pub(crate) fn playback_rail(left: f32, right: f32, center: f32, with_mute: bool) -> LogicalRect {
-    rect(
-        left + PLAYER_RAIL_LEFT,
-        center - 2.0,
-        right - if with_mute { 76.0 } else { 40.0 },
-        center + 2.0,
-    )
-}
-
-/// The picture inside the fullscreen video area, once its aspect is kept.
+/// The picture on the fullscreen display, once its aspect is kept; nothing else is shown.
 pub(crate) fn fullscreen_picture(model: &UiModel, width: u32, height: u32) -> LogicalRect {
     fit_aspect(
-        rect(0.0, FULLSCREEN_HEADER_HEIGHT, width as f32, height as f32),
+        rect(0.0, 0.0, width as f32, height as f32),
         model.player_aspect_ratio,
     )
 }
 
-pub(crate) fn player_volume_rail(model: &UiModel, width: u32, height: u32) -> LogicalRect {
-    let stage = player_bounds(model, width, height);
-    let switch_top = (stage.top + stage.bottom) / 2.0 - 22.0;
-    let volume_x = stage.right + 78.0;
-    let volume_top = switch_top - 76.0;
-    rect(
-        volume_x - 2.5,
-        volume_top + 38.0,
-        volume_x + 2.5,
-        switch_top + 120.0,
-    )
-}
-
-pub(crate) fn fullscreen_timeline_rail(
+/// The picture the controls float over: the preview's stage, or the fullscreen video.
+pub(crate) fn controls_picture(
     model: &UiModel,
     width: u32,
     height: u32,
-    controls_height: f32,
+    fullscreen: bool,
 ) -> LogicalRect {
-    let picture = fullscreen_picture(model, width, height);
-    playback_rail(picture.left, picture.right, controls_height / 2.0, true)
+    if fullscreen {
+        fullscreen_picture(model, width, height)
+    } else {
+        player_bounds(model, width, height)
+    }
 }
 
-pub(crate) fn fullscreen_volume_rail(width: u32, height: u32) -> LogicalRect {
-    let width = width as f32;
-    let height = height as f32;
-    rect(204.0, height - 34.0, width.min(334.0), height - 28.0)
+/// The controls strip in its own coordinates, in YouTube's order: the seek rail across
+/// the top, then play, sound with its level and the time on the left, the fullscreen
+/// door on the right. Drawing and hit testing both read it.
+pub(crate) struct ControlsLayout {
+    pub(crate) seek: LogicalRect,
+    pub(crate) play: LogicalRect,
+    pub(crate) sound: LogicalRect,
+    /// The level slider fully open; it slides out of `sound` while the pointer rests there.
+    pub(crate) volume: LogicalRect,
+    pub(crate) time: LogicalRect,
+    pub(crate) fullscreen: LogicalRect,
 }
 
-pub(crate) fn settings_audio_gain_rail(
-    model: &UiModel,
-    width: u32,
-    _height: u32,
-    row: usize,
-) -> LogicalRect {
-    let left = sidebar_width(model.sidebar_collapsed) + CONTENT_PADDING;
+pub(crate) fn controls_layout(width: f32) -> ControlsLayout {
+    let row_top = PLAYER_CONTROLS_HEIGHT - 44.0;
+    let row_bottom = PLAYER_CONTROLS_HEIGHT - 8.0;
+    let mut x = CONTROLS_INSET;
+    let mut button = || {
+        let area = rect(x, row_top, x + 32.0, row_bottom);
+        x += 36.0;
+        area
+    };
+    let play = button();
+    let sound = button();
+    let center = (row_top + row_bottom) / 2.0;
+    ControlsLayout {
+        seek: rect(CONTROLS_INSET, 32.0, width - CONTROLS_INSET, 36.0),
+        play,
+        sound,
+        volume: rect(x + 2.0, center - 2.0, x + 74.0, center + 2.0),
+        time: rect(x + 88.0, row_top, x + 248.0, row_bottom),
+        fullscreen: rect(
+            width - CONTROLS_INSET - 32.0,
+            row_top,
+            width - CONTROLS_INSET,
+            row_bottom,
+        ),
+    }
+}
+
+pub(crate) fn settings_audio_gain_rail(width: u32, _height: u32, row: usize) -> LogicalRect {
+    let left = SIDEBAR_WIDTH + CONTENT_PADDING;
     let right = width as f32 - CONTENT_PADDING;
     settings_slider_track(settings_line_rect(left, right, content_top(), row))
 }
@@ -263,12 +255,15 @@ pub(crate) fn hover_blend_amount(progress: f32, strength: f32, weight: f32) -> f
     (progress * strength * weight).clamp(0.0, 1.0)
 }
 
-pub(crate) fn sidebar_width(collapsed: bool) -> f32 {
-    if collapsed {
-        SIDEBAR_COLLAPSED_WIDTH
-    } else {
-        SIDEBAR_WIDTH
-    }
+/// The icon square centred in a rail row.
+pub(crate) fn sidebar_icon(row: LogicalRect) -> LogicalRect {
+    let top = row.top + (row.bottom - row.top - SIDEBAR_ICON_SIZE) / 2.0;
+    rect(
+        SIDEBAR_ICON_LEFT,
+        top,
+        SIDEBAR_ICON_LEFT + SIDEBAR_ICON_SIZE,
+        top + SIDEBAR_ICON_SIZE,
+    )
 }
 
 pub(crate) fn page_has_chrome(page: Page) -> bool {
@@ -355,7 +350,7 @@ pub(crate) fn folder_column_overflow(model: &UiModel, width: f32, height: f32) -
     if model.page != Page::Collections || column_width == 0.0 {
         return 0.0;
     }
-    let left = sidebar_width(model.sidebar_collapsed) + CONTENT_PADDING;
+    let left = SIDEBAR_WIDTH + CONTENT_PADDING;
     let rows = rect(
         left,
         content_top() + LIBRARY_BODY_OFFSET + FOLDER_SEARCH_HEIGHT,
@@ -368,7 +363,7 @@ pub(crate) fn folder_column_overflow(model: &UiModel, width: f32, height: f32) -
 /// True while the pointer sits over the collections folder column.
 pub(crate) fn folder_column_contains(model: &UiModel, x: f32) -> bool {
     model.page == Page::Collections
-        && x < sidebar_width(model.sidebar_collapsed) + CONTENT_PADDING + folder_column_width(model)
+        && x < SIDEBAR_WIDTH + CONTENT_PADDING + folder_column_width(model)
 }
 
 /// The collections column as dragged, or nothing while it is folded away.
@@ -394,8 +389,8 @@ pub(crate) fn folder_area_left(model: &UiModel, left: f32) -> f32 {
 }
 
 /// The column width a divider dragged to `x` asks for.
-pub(crate) fn folder_width_at(model: &UiModel, x: f32) -> u16 {
-    let left = sidebar_width(model.sidebar_collapsed) + CONTENT_PADDING;
+pub(crate) fn folder_width_at(x: f32) -> u16 {
+    let left = SIDEBAR_WIDTH + CONTENT_PADDING;
     // the divider sits 12 px right of the column's edge
     (x - 12.0 - left)
         .clamp(FOLDER_COLUMN_MIN, FOLDER_COLUMN_MAX)
@@ -408,5 +403,24 @@ pub(crate) fn rect(left: f32, top: f32, right: f32, bottom: f32) -> LogicalRect 
         top,
         right,
         bottom,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PLAYER_CONTROLS_HEIGHT, controls_layout};
+
+    #[test]
+    fn the_controls_row_runs_left_to_right_inside_the_strip() {
+        let row = controls_layout(900.0);
+        let order = [row.play, row.sound, row.volume, row.time];
+        for pair in order.windows(2) {
+            assert!(pair[0].right <= pair[1].left, "controls overlap");
+        }
+        assert!(row.time.right < row.fullscreen.left);
+        assert_eq!(row.fullscreen.right, 900.0 - 12.0);
+        assert!(row.seek.bottom < row.play.top);
+        assert!(row.fullscreen.bottom <= PLAYER_CONTROLS_HEIGHT);
+        assert_eq!(row.sound.left, row.play.right + 4.0);
     }
 }

@@ -1,5 +1,5 @@
 //! Pictures: clip thumbnails and lengths made off the UI thread by ffmpeg, and the
-//! ghost and app icon shipped inside the executable. Windows asks the shell for
+//! app icon shipped inside the executable. Windows asks the shell for
 //! the same thumbnails; here `rewa_core::clips::build_preview` makes them.
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -9,13 +9,11 @@ use std::time::SystemTime;
 
 use gdk_pixbuf::Pixbuf;
 use gtk::gdk;
-use gtk::glib;
 use gtk::prelude::*;
 use rewa_core::clips::{self, Clip, ClipPreview};
 
 use super::*;
 
-const GHOST_PNG: &[u8] = include_bytes!("../../../rewa-win-ui/src/ghost-64.png");
 const APP_ICON: &[u8] = include_bytes!("../../../../packaging/windows/rewa.ico");
 const MAX_THUMBNAILS: usize = 32;
 
@@ -30,7 +28,6 @@ pub(crate) struct Images {
     requests: Option<mpsc::Sender<PathBuf>>,
     results: Option<mpsc::Receiver<(PathBuf, ClipPreview)>>,
     thumbnail_directory: PathBuf,
-    ghost: Option<gdk::Texture>,
     app_icon: Option<gdk::Texture>,
 }
 
@@ -46,7 +43,6 @@ impl Images {
             requests: None,
             results: None,
             thumbnail_directory,
-            ghost: None,
             app_icon: None,
         }
     }
@@ -203,15 +199,6 @@ impl Renderer {
                 self.images.request(path);
                 None
             }
-        }
-    }
-
-    pub(crate) fn draw_ghost(&mut self, area: LogicalRect, opacity: f32) {
-        if self.images.ghost.is_none() {
-            self.images.ghost = gdk::Texture::from_bytes(&glib::Bytes::from_static(GHOST_PNG)).ok();
-        }
-        if let Some(ghost) = self.images.ghost.clone() {
-            self.picture(&ghost, area, 0.0, opacity);
         }
     }
 

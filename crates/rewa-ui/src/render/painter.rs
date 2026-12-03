@@ -242,6 +242,20 @@ impl Renderer {
         Ok(())
     }
 
+    /// A vertical shade from clear to dark: the ground the controls stand on over video.
+    pub(crate) fn shade(&self, area: LogicalRect) -> Result<(), String> {
+        self.snapshot().append_linear_gradient(
+            &area.graphene(),
+            &graphene::Point::new(area.left, area.top),
+            &graphene::Point::new(area.left, area.bottom),
+            &[
+                gsk::ColorStop::new(0.0, rgba(0x000000, 0.0)),
+                gsk::ColorStop::new(1.0, rgba(0x000000, 0.72)),
+            ],
+        );
+        Ok(())
+    }
+
     /// A hairline centred on the edge, as Direct2D strokes it.
     pub(crate) fn stroke(
         &self,

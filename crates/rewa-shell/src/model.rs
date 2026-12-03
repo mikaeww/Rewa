@@ -179,7 +179,6 @@ pub enum Action {
     Ignore,
     ToggleFilterPanel,
     ToggleCapturePanel,
-    ToggleSidebar,
     ToggleMicrophoneTest,
     ChooseTimeFilter,
     ChooseCollectionFilter,
@@ -259,9 +258,6 @@ pub enum Action {
     ToggleMute,
     ToggleFullscreen,
     EditActiveClip,
-    SetTrimReplace(bool),
-    UndoEditorTrim,
-    RedoEditorTrim,
     ResetEditorTrim,
     SetEditorStartToPlayhead,
     SetEditorEndToPlayhead,
@@ -645,7 +641,6 @@ pub struct UiModel {
     pub search_focused: bool,
     pub clips_oldest_first: bool,
     pub clip_tab: ClipTab,
-    pub sidebar_collapsed: bool,
     pub filter_panel_open: bool,
     pub capture_panel_open: bool,
     pub filter_time: TimeFilter,
@@ -694,17 +689,16 @@ pub struct UiModel {
     pub player_video_height: u32,
     pub player_volume_percent: u8,
     pub player_last_audible_percent: u8,
+    /// The last reported position and when it came; the clock carries the playhead between reports.
+    player_clock: Option<(f64, Instant)>,
     pub pending_delete: Option<DeleteTarget>,
     pub prompt: Option<Prompt>,
     pub editor_timing: Option<rewa_core::trim::ClipTiming>,
     pub editor_source: Option<PathBuf>,
     pub editor_start: Duration,
     pub editor_end: Duration,
-    editor_undo: Vec<(Duration, Duration)>,
-    editor_redo: Vec<(Duration, Duration)>,
     pub editor_loading: bool,
     pub editor_working: bool,
-    pub trim_replace_original: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -742,7 +736,6 @@ impl UiModel {
             search_focused: false,
             clips_oldest_first: false,
             clip_tab: ClipTab::All,
-            sidebar_collapsed: false,
             filter_panel_open: false,
             capture_panel_open: false,
             filter_time: TimeFilter::All,
@@ -790,17 +783,15 @@ impl UiModel {
             player_video_height: 0,
             player_volume_percent: 100,
             player_last_audible_percent: 100,
+            player_clock: None,
             pending_delete: None,
             prompt: None,
             editor_timing: None,
             editor_source: None,
             editor_start: Duration::ZERO,
             editor_end: Duration::ZERO,
-            editor_undo: Vec::new(),
-            editor_redo: Vec::new(),
             editor_loading: false,
             editor_working: false,
-            trim_replace_original: false,
         };
         model.refresh()?;
         Ok(model)
@@ -979,6 +970,52 @@ impl UiModel {
         }
     }
 
+    /// Takes the player's reported position. While a clip plays the clock carries the
+    /// playhead between reports, which arrive coarser and less evenly than frames are drawn.
+    pub fn observe_player_position(&mut self, reported: f64, playing: bool, now: Instant) {
+        let reported = if self.player_duration_seconds > 0.0 {
+            reported.clamp(0.0, self.player_duration_seconds)
+        } else {
+            0.0
+        };
+        if !playing {
+            self.player_clock = None;
+            self.player_position_seconds = reported;
+            return;
+        }
+        let shown = self.player_position_seconds;
+        // a report just behind the shown position is the backend lagging, not a seek
+        let anchor = if reported < shown && shown - reported < 0.3 {
+            shown
+        } else {
+            reported
+        };
+        self.player_clock = Some((anchor, now));
+        self.player_position_seconds = anchor;
+    }
+
+    /// Moves the playhead on by the time since the last report, for a paint between polls.
+    pub fn advance_player_clock(&mut self, now: Instant) {
+        let Some((anchor, at)) = self.player_clock else {
+            return;
+        };
+        if !self.player_playing {
+            return;
+        }
+        let predicted = anchor + now.saturating_duration_since(at).as_secs_f64();
+        self.player_position_seconds = if self.player_duration_seconds > 0.0 {
+            predicted.min(self.player_duration_seconds)
+        } else {
+            predicted
+        };
+    }
+
+    /// The level after one arrow key press; YouTube steps by five.
+    pub fn stepped_player_volume(&self, up: bool) -> u8 {
+        let step = if up { 5 } else { -5 };
+        (i16::from(self.player_volume_percent) + step).clamp(0, 100) as u8
+    }
+
     pub fn toggle_player_mute(&mut self) {
         if self.player_volume_percent == 0 {
             self.player_volume_percent = self.player_last_audible_percent.max(1);
@@ -1027,25 +1064,19 @@ impl UiModel {
         self.editor_timing = None;
         self.editor_start = Duration::ZERO;
         self.editor_end = Duration::ZERO;
-        self.editor_undo.clear();
-        self.editor_redo.clear();
         self.editor_loading = true;
         self.editor_working = false;
-        self.trim_replace_original = false;
         true
     }
 
     pub fn reset_editor_trim(&mut self) {
-        let previous = (self.editor_start, self.editor_end);
         self.editor_start = Duration::ZERO;
         if let Some(timing) = &self.editor_timing {
             self.editor_end = timing.duration;
         }
-        self.commit_editor_trim_change(previous);
     }
 
     pub fn set_editor_start_to_playhead(&mut self) {
-        let previous = (self.editor_start, self.editor_end);
         let Some(timing) = &self.editor_timing else {
             return;
         };
@@ -1057,11 +1088,9 @@ impl UiModel {
             .editor_end
             .saturating_sub(rewa_core::trim::MINIMUM_LENGTH);
         self.editor_start = snap(timing, selected).min(latest);
-        self.commit_editor_trim_change(previous);
     }
 
     pub fn set_editor_end_to_playhead(&mut self) {
-        let previous = (self.editor_start, self.editor_end);
         let Some(timing) = &self.editor_timing else {
             return;
         };
@@ -1073,14 +1102,11 @@ impl UiModel {
             .editor_start
             .saturating_add(rewa_core::trim::MINIMUM_LENGTH);
         self.editor_end = snap(timing, selected).max(earliest).min(timing.duration);
-        self.commit_editor_trim_change(previous);
     }
 
     pub fn apply_editor_timing(&mut self, timing: rewa_core::trim::ClipTiming) {
         self.editor_start = Duration::ZERO;
         self.editor_end = timing.duration;
-        self.editor_undo.clear();
-        self.editor_redo.clear();
         self.editor_timing = Some(timing);
         self.editor_loading = false;
     }
@@ -1111,46 +1137,6 @@ impl UiModel {
 
     pub fn editor_selected_duration(&self) -> Duration {
         self.editor_end.saturating_sub(self.editor_start)
-    }
-
-    pub fn can_undo_editor_trim(&self) -> bool {
-        !self.editor_undo.is_empty()
-    }
-
-    pub fn can_redo_editor_trim(&self) -> bool {
-        !self.editor_redo.is_empty()
-    }
-
-    pub fn commit_editor_trim_change(&mut self, previous: (Duration, Duration)) {
-        let current = (self.editor_start, self.editor_end);
-        if current == previous {
-            return;
-        }
-        if self.editor_undo.last().copied() != Some(previous) {
-            self.editor_undo.push(previous);
-            if self.editor_undo.len() > 64 {
-                self.editor_undo.remove(0);
-            }
-        }
-        self.editor_redo.clear();
-    }
-
-    pub fn undo_editor_trim(&mut self) -> bool {
-        let Some(previous) = self.editor_undo.pop() else {
-            return false;
-        };
-        self.editor_redo.push((self.editor_start, self.editor_end));
-        (self.editor_start, self.editor_end) = previous;
-        true
-    }
-
-    pub fn redo_editor_trim(&mut self) -> bool {
-        let Some(next) = self.editor_redo.pop() else {
-            return false;
-        };
-        self.editor_undo.push((self.editor_start, self.editor_end));
-        (self.editor_start, self.editor_end) = next;
-        true
     }
 
     pub fn visible_clip_indices(&self, limit: usize) -> Vec<usize> {
@@ -1332,10 +1318,6 @@ impl UiModel {
         } else {
             text.no_signal.to_owned()
         }
-    }
-
-    pub fn toggle_sidebar(&mut self) {
-        self.sidebar_collapsed = !self.sidebar_collapsed;
     }
 
     pub fn set_clip_tab(&mut self, tab: ClipTab) {
@@ -1576,7 +1558,6 @@ mod tests {
             search_focused: false,
             clips_oldest_first: false,
             clip_tab: ClipTab::All,
-            sidebar_collapsed: false,
             filter_panel_open: false,
             capture_panel_open: false,
             filter_time: TimeFilter::All,
@@ -1627,17 +1608,15 @@ mod tests {
             player_video_height: 0,
             player_volume_percent: 100,
             player_last_audible_percent: 100,
+            player_clock: None,
             pending_delete: None,
             prompt: None,
             editor_timing: None,
             editor_source: None,
             editor_start: Duration::ZERO,
             editor_end: Duration::ZERO,
-            editor_undo: Vec::new(),
-            editor_redo: Vec::new(),
             editor_loading: false,
             editor_working: false,
-            trim_replace_original: false,
         }
     }
 
@@ -1777,6 +1756,39 @@ mod tests {
         assert_eq!(model.player_volume_percent, 60);
         model.set_player_volume(200);
         assert_eq!(model.player_volume_percent, 100);
+    }
+
+    #[test]
+    fn the_clock_carries_the_playhead_between_coarse_reports() {
+        let mut model = model();
+        model.player_playing = true;
+        model.player_duration_seconds = 10.0;
+        let start = Instant::now();
+        model.observe_player_position(1.0, true, start);
+        model.advance_player_clock(start + Duration::from_millis(100));
+        assert!((model.player_position_seconds - 1.1).abs() < 1e-6);
+        // the backend still says 1.05: the playhead must not step back
+        model.observe_player_position(1.05, true, start + Duration::from_millis(100));
+        assert!((model.player_position_seconds - 1.1).abs() < 1e-6);
+        model.advance_player_clock(start + Duration::from_millis(200));
+        assert!((model.player_position_seconds - 1.2).abs() < 1e-6);
+        // a seek back lands exactly, a pause too
+        model.observe_player_position(0.2, true, start + Duration::from_millis(200));
+        assert!((model.player_position_seconds - 0.2).abs() < 1e-6);
+        model.observe_player_position(0.25, false, start + Duration::from_millis(300));
+        model.advance_player_clock(start + Duration::from_secs(5));
+        assert!((model.player_position_seconds - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn arrow_keys_step_the_volume_by_five_within_the_range() {
+        let mut model = model();
+        model.set_player_volume(98);
+        assert_eq!(model.stepped_player_volume(true), 100);
+        model.set_player_volume(3);
+        assert_eq!(model.stepped_player_volume(false), 0);
+        model.set_player_volume(50);
+        assert_eq!(model.stepped_player_volume(true), 55);
     }
 
     #[test]
@@ -2104,27 +2116,6 @@ mod tests {
         assert_eq!(model.editor_start, Duration::from_secs(2));
         assert_eq!(model.editor_end, Duration::from_secs(8));
         assert_eq!(model.editor_selected_duration(), Duration::from_secs(6));
-    }
-
-    #[test]
-    fn editor_trim_history_undoes_and_redoes_a_drag_as_one_step() {
-        let mut model = model();
-        model.apply_editor_timing(rewa_core::trim::ClipTiming {
-            duration: Duration::from_secs(10),
-            keyframes: Vec::new(),
-        });
-        let original = (model.editor_start, model.editor_end);
-        model.set_editor_start(200);
-        model.set_editor_end(800);
-        model.commit_editor_trim_change(original);
-
-        assert!(model.can_undo_editor_trim());
-        assert!(model.undo_editor_trim());
-        assert_eq!((model.editor_start, model.editor_end), original);
-        assert!(model.can_redo_editor_trim());
-        assert!(model.redo_editor_trim());
-        assert_eq!(model.editor_start, Duration::from_secs(2));
-        assert_eq!(model.editor_end, Duration::from_secs(8));
     }
 
     fn library_model() -> UiModel {

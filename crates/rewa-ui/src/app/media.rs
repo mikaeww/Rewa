@@ -6,9 +6,9 @@ use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
 
-use super::{App, FULLSCREEN_CONTROLS_LIFETIME};
+use super::{App, CONTROLS_LIFETIME};
 use crate::model::Page;
-use crate::render::{editor_timeline_fraction, editor_timeline_rail};
+use crate::render::{controls_picture, editor_timeline_fraction, editor_timeline_rail};
 
 /// Seeks while dragging are throttled; the release always seeks.
 const PLAYER_SEEK_INTERVAL: Duration = Duration::from_millis(50);
@@ -103,21 +103,15 @@ pub(super) fn sync_player_state(app: &mut App) {
     let dragging_playhead = app.editor_drag.is_some()
         || matches!(
             app.slider_drag,
-            Some(
-                super::input::SliderDrag::PlayerSeek
-                    | super::input::SliderDrag::EditorPlayhead
-                    | super::input::SliderDrag::FullscreenSeek
-            )
+            Some(super::input::SliderDrag::EditorPlayhead | super::input::SliderDrag::ControlsSeek)
         );
     app.model.player_duration_seconds = snapshot.duration_seconds;
     if !dragging_playhead {
-        app.model.player_position_seconds = if snapshot.duration_seconds > 0.0 {
-            snapshot
-                .position_seconds
-                .clamp(0.0, snapshot.duration_seconds)
-        } else {
-            0.0
-        };
+        app.model.observe_player_position(
+            snapshot.position_seconds,
+            snapshot.playing,
+            Instant::now(),
+        );
     }
     app.model.player_aspect_ratio = snapshot.aspect_ratio;
     app.model.player_video_width = snapshot.video_width;
@@ -367,7 +361,7 @@ pub(super) fn toggle_player_fullscreen(app: &mut App) {
     }
     app.fullscreen = true;
     app.window.fullscreen();
-    reveal_fullscreen_controls(app);
+    reveal_controls(app);
     app.redraw();
 }
 
@@ -376,43 +370,75 @@ pub(super) fn exit_player_fullscreen(app: &mut App) {
         return;
     }
     app.fullscreen = false;
-    app.fullscreen_controls_until = None;
-    app.fullscreen_controls_visible = false;
     app.pointer_over_controls = false;
-    app.controls.set_visible(false);
+    app.surface.set_cursor_from_name(None);
     app.window.unfullscreen();
+    // the strip comes back over the windowed video
+    reveal_controls(app);
     app.redraw();
 }
 
-pub(super) fn reveal_fullscreen_controls(app: &mut App) {
-    if !app.fullscreen {
+/// The controls belong to the preview's video, not to the editor or a dialog over it.
+pub(super) fn controls_apply(app: &App) -> bool {
+    app.model.page == Page::Player
+        && app.model.prompt.is_none()
+        && app.model.pending_delete.is_none()
+}
+
+pub(super) fn reveal_controls(app: &mut App) {
+    if !controls_apply(app) {
         return;
     }
-    app.fullscreen_controls_until = Some(Instant::now() + FULLSCREEN_CONTROLS_LIFETIME);
-    if !app.fullscreen_controls_visible {
-        app.fullscreen_controls_visible = true;
+    app.controls_until = Some(Instant::now() + CONTROLS_LIFETIME);
+    if !app.controls_visible {
+        app.controls_visible = true;
+        position_controls(app);
         app.controls.set_visible(true);
     }
     app.controls.queue_draw();
 }
 
-/// The controls float over the foot of the video and hide a few seconds after
-/// the pointer last moved, unless it rests on them or drags a slider.
-pub(super) fn update_fullscreen_controls_visibility(app: &mut App) -> bool {
+/// The strip covers the foot of the video, in the preview and in fullscreen alike.
+pub(super) fn position_controls(app: &mut App) {
+    let picture = controls_picture(
+        &app.model,
+        app.width as u32,
+        app.height as u32,
+        app.fullscreen,
+    );
+    app.controls.set_margin_start(picture.left.round() as i32);
+    app.controls
+        .set_margin_end((app.width - picture.right).round().max(0.0) as i32);
+    app.controls
+        .set_margin_bottom((app.height - picture.bottom).round().max(0.0) as i32);
+}
+
+/// The controls float over the foot of the video and hide a few seconds after the
+/// pointer last moved, or at once when it leaves the clip, unless it rests on them
+/// or drags a slider.
+pub(super) fn update_controls_visibility(app: &mut App) -> bool {
     let dragging = matches!(
         app.slider_drag,
-        Some(super::input::SliderDrag::FullscreenSeek | super::input::SliderDrag::FullscreenVolume)
+        Some(super::input::SliderDrag::ControlsSeek | super::input::SliderDrag::ControlsVolume)
     );
-    let should_show = app.fullscreen
+    let should_show = controls_apply(app)
         && (app.pointer_over_controls
             || dragging
             || app
-                .fullscreen_controls_until
+                .controls_until
                 .is_some_and(|deadline| Instant::now() < deadline));
-    if should_show == app.fullscreen_controls_visible {
+    if should_show == app.controls_visible {
         return false;
     }
-    app.fullscreen_controls_visible = should_show;
+    app.controls_visible = should_show;
+    if should_show {
+        position_controls(app);
+    }
     app.controls.set_visible(should_show);
+    if app.fullscreen {
+        // the pointer rests out of sight with the controls, as on YouTube
+        app.surface
+            .set_cursor_from_name(if should_show { None } else { Some("none") });
+    }
     true
 }

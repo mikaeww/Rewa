@@ -1,5 +1,4 @@
-//! The clip preview: video stage, playback row, volume, information panel and the
-//! fullscreen header and controls.
+//! The clip preview: video stage and the controls strip over its foot.
 
 use crate::render::*;
 
@@ -26,38 +25,40 @@ impl Renderer {
         let stage = video_stage(left, right, height, model);
         // square like the child window on top of it; a window region cannot be antialiased
         self.fill(stage, 0x000000, 0.0)?;
+        // the controls strip floats over the foot of the video in its own widget
         self.hits.push(HitRegion {
             rect: stage,
             action: Action::PlayPause,
         });
-        self.render_media_controls(model, stage, false)?;
+        // the clip arrows sit in the gutters beside the picture, where they used to
         let center = (stage.top + stage.bottom) / 2.0;
-        for (offset, glyph, action, area) in [
+        let size = ((stage.left - left) - 4.0).clamp(16.0, 26.0);
+        for (offset, glyph, action, x) in [
             (
                 -1,
                 Glyph::ChevronLeft,
                 Action::PreviousClip,
-                rect(
-                    stage.left - 42.0,
-                    center - 17.0,
-                    stage.left - 8.0,
-                    center + 17.0,
-                ),
+                (left + stage.left) / 2.0,
             ),
             (
                 1,
                 Glyph::ChevronRight,
                 Action::NextClip,
-                rect(
-                    stage.right + 8.0,
-                    center - 17.0,
-                    stage.right + 42.0,
-                    center + 17.0,
-                ),
+                (stage.right + right) / 2.0,
             ),
         ] {
             if model.adjacent_clip(offset).is_some() {
-                self.door(area, glyph, false, action)?;
+                self.door(
+                    rect(
+                        x - size / 2.0,
+                        center - size / 2.0,
+                        x + size / 2.0,
+                        center + size / 2.0,
+                    ),
+                    glyph,
+                    false,
+                    action,
+                )?;
             }
         }
         Ok(())
@@ -119,63 +120,6 @@ impl Renderer {
         )
     }
 
-    pub(crate) fn render_media_controls(
-        &mut self,
-        model: &UiModel,
-        stage: LogicalRect,
-        editor: bool,
-    ) -> Result<(), String> {
-        let center = stage.bottom + PLAYBACK_ROW_CENTER;
-        if !editor {
-            return self.playback_row(model, stage.left, stage.right, center, false);
-        }
-        // the storyboard below carries the editor's playhead
-        self.floating_glyph(
-            rect(
-                stage.left - 6.0,
-                center - 18.0,
-                stage.left + 26.0,
-                center + 18.0,
-            ),
-            if model.player_playing {
-                Glyph::Pause
-            } else {
-                Glyph::Play
-            },
-            self.palette.primary,
-            Some(Action::PlayPause),
-        )?;
-        self.text(
-            &format!(
-                "{} / {}",
-                format_player_time(model.player_position_seconds),
-                format_player_time(model.player_duration_seconds)
-            ),
-            rect(
-                stage.left + 34.0,
-                center - 18.0,
-                stage.left + 200.0,
-                center + 18.0,
-            ),
-            &self.small.clone(),
-            self.palette.muted,
-        )
-    }
-
-    pub(crate) fn draw_progress_rail(
-        &self,
-        model: &UiModel,
-        rail: LogicalRect,
-        hovered: bool,
-    ) -> Result<(), String> {
-        let progress = if model.player_duration_seconds > 0.0 {
-            (model.player_position_seconds / model.player_duration_seconds).clamp(0.0, 1.0) as f32
-        } else {
-            0.0
-        };
-        self.slider(rail, progress, hovered)
-    }
-
     /// One slider for seeking and levels: a 4 px track, the filled part in ink and
     /// a white knob that grows while the pointer is on it.
     pub(crate) fn slider(
@@ -214,154 +158,40 @@ impl Renderer {
         self.stroke(knob, 0xd9d9d9, radius, 0.5)
     }
 
-    /// A captioned hairline card of label/value lines; the first line may carry a
-    /// pencil. Returns the card's foot.
-    pub(crate) fn detail_card(
+    /// The strip over the foot of the video: a shade from clear to dark, the seek rail,
+    /// then YouTube's row of play, clip arrows, sound with its level and the time, the
+    /// fullscreen door at the right.
+    pub(crate) fn render_player_controls(
         &mut self,
-        left: f32,
-        right: f32,
-        top: f32,
-        heading: &str,
-        rows: &[(&str, String)],
-        first_action: Option<Action>,
-    ) -> Result<f32, String> {
-        const LINE: f32 = 38.0;
-        self.text(
-            heading,
-            rect(left + 2.0, top - 2.0, right, top + 18.0),
-            &self.caption.clone(),
-            self.palette.muted,
-        )?;
-        let card = rect(
-            left,
-            top + 26.0,
-            right,
-            top + 26.0 + rows.len() as f32 * LINE,
-        );
-        self.stroke(card, self.palette.border, 11.0, 1.0)?;
-        let label_width = rows
-            .iter()
-            .map(|(label, _)| self.measure(label, &self.body))
-            .fold(0.0_f32, f32::max);
-        for (index, (label, value)) in rows.iter().enumerate() {
-            let line = rect(
-                card.left,
-                card.top + index as f32 * LINE,
-                card.right,
-                card.top + (index + 1) as f32 * LINE,
-            );
-            if index > 0 {
-                self.fill(
-                    rect(line.left + 14.0, line.top, line.right, line.top + 1.0),
-                    self.palette.hairline,
-                    0.0,
-                )?;
-            }
-            self.text(
-                label,
-                rect(line.left + 14.0, line.top, line.right - 14.0, line.bottom),
-                &self.body.clone(),
-                self.palette.muted,
-            )?;
-            let action = first_action.clone().filter(|_| index == 0);
-            let value_right = if action.is_some() {
-                line.right - 40.0
-            } else {
-                line.right - 14.0
-            };
-            let value_left = line.left + 14.0 + label_width + 16.0;
-            self.text(
-                &self.shorten(value, &self.body, value_right - value_left),
-                rect(value_left, line.top, value_right, line.bottom),
-                &self.body_trailing.clone(),
-                self.palette.primary,
-            )?;
-            if let Some(action) = action {
-                let center = (line.top + line.bottom) / 2.0;
-                self.door(
-                    rect(
-                        line.right - 36.0,
-                        center - 13.0,
-                        line.right - 10.0,
-                        center + 13.0,
-                    ),
-                    Glyph::Pencil,
-                    false,
-                    action,
-                )?;
-            }
-        }
-        Ok(card.bottom)
-    }
-
-    pub(crate) fn render_fullscreen_header(&mut self, width: f32) -> Result<(), String> {
-        self.fill(
-            rect(0.0, 0.0, width, FULLSCREEN_HEADER_HEIGHT),
-            0x000000,
-            0.0,
-        )?;
-        let back_width = self.measure(self.strings.back_to_preview, &self.button) + 48.0;
-        let back = rect(18.0, 22.0, 18.0 + back_width, 52.0);
-        self.pill(
-            back,
-            self.palette.surface,
-            "",
-            self.palette.primary,
-            Some(Action::ToggleFullscreen),
-        )?;
-        self.glyph(
-            Glyph::ChevronLeft,
-            rect(
-                back.left + 10.0,
-                back.top + 8.0,
-                back.left + 24.0,
-                back.bottom - 8.0,
+        model: &UiModel,
+        width: f32,
+        height: f32,
+    ) -> Result<(), String> {
+        self.shade(rect(0.0, 0.0, width, height))?;
+        let layout = controls_layout(width);
+        let seek = Action::DragPlayerSeek;
+        let lit = if self.is_hovered(&seek) || self.held.as_ref() == Some(&seek) {
+            self.hover_progress
+        } else {
+            0.0
+        };
+        let progress = if model.player_duration_seconds > 0.0 {
+            (model.player_position_seconds / model.player_duration_seconds) as f32
+        } else {
+            0.0
+        };
+        self.bar(layout.seek, progress, 3.0 + 2.0 * lit, lit)?;
+        self.hits.push(HitRegion {
+            rect: rect(
+                layout.seek.left - 6.0,
+                layout.seek.top - 12.0,
+                layout.seek.right + 6.0,
+                layout.seek.bottom + 12.0,
             ),
-            self.palette.primary,
-        )?;
-        self.text(
-            self.strings.back_to_preview,
-            rect(back.left + 30.0, back.top, back.right - 12.0, back.bottom),
-            &self.button_leading.clone(),
-            self.palette.primary,
-        )?;
-        let hint_width = self.measure(self.strings.original_size_hint, &self.button) + 28.0;
-        self.pill(
-            rect(width - 18.0 - hint_width, 22.0, width - 18.0, 52.0),
-            self.palette.surface,
-            self.strings.original_size_hint,
-            self.palette.primary,
-            Some(Action::ToggleFullscreen),
-        )
-    }
-
-    pub(crate) fn render_fullscreen_controls(
-        &mut self,
-        model: &UiModel,
-        width: u32,
-        height: u32,
-        picture: LogicalRect,
-    ) -> Result<(), String> {
-        let width = width as f32;
-        let height = height as f32;
-        self.fill(rect(0.0, 0.0, width, height), 0x000000, 0.0)?;
-        self.playback_row(model, picture.left, picture.right, height / 2.0, true)
-    }
-
-    /// Play at the picture's left edge, the fullscreen door at its right edge, time
-    /// and seeking between; the same row under the preview and in fullscreen.
-    pub(crate) fn playback_row(
-        &mut self,
-        model: &UiModel,
-        left: f32,
-        right: f32,
-        center: f32,
-        fullscreen: bool,
-    ) -> Result<(), String> {
-        // floating glyphs are 20 px wide and centred in their area, so an area
-        // centred 10 px in from an edge puts the glyph flush with it
+            action: seek,
+        });
         self.floating_glyph(
-            rect(left - 6.0, center - 18.0, left + 26.0, center + 18.0),
+            layout.play,
             if model.player_playing {
                 Glyph::Pause
             } else {
@@ -370,55 +200,110 @@ impl Renderer {
             self.palette.primary,
             Some(Action::PlayPause),
         )?;
+        self.floating_glyph(
+            layout.sound,
+            if model.player_volume_percent == 0 {
+                Glyph::Muted
+            } else {
+                Glyph::Audio
+            },
+            self.palette.primary,
+            Some(Action::ToggleMute),
+        )?;
+        self.volume_slider(model, layout.volume)?;
         self.text(
             &format!(
                 "{} / {}",
                 format_player_time(model.player_position_seconds),
                 format_player_time(model.player_duration_seconds)
             ),
-            rect(
-                left + 34.0,
-                center - 18.0,
-                left + PLAYER_RAIL_LEFT - 8.0,
-                center + 18.0,
-            ),
+            layout.time,
             &self.small.clone(),
-            self.palette.muted,
+            self.palette.secondary,
         )?;
-        let rail = playback_rail(left, right, center, fullscreen);
-        let seek = Action::DragPlayerSeek;
-        let hovered = self.is_hovered(&seek);
-        self.draw_progress_rail(model, rail, hovered)?;
-        self.hits.push(HitRegion {
-            rect: rect(
-                rail.left - 6.0,
-                center - 16.0,
-                rail.right + 6.0,
-                center + 16.0,
-            ),
-            action: seek,
-        });
-        if fullscreen {
-            self.floating_glyph(
-                rect(right - 62.0, center - 18.0, right - 30.0, center + 18.0),
-                if model.player_volume_percent == 0 {
-                    Glyph::Muted
-                } else {
-                    Glyph::Audio
-                },
-                self.palette.primary,
-                Some(Action::ToggleMute),
-            )?;
-        }
         self.floating_glyph(
-            rect(right - 26.0, center - 18.0, right + 6.0, center + 18.0),
+            layout.fullscreen,
             Glyph::Fullscreen,
-            if fullscreen {
-                self.palette.primary
-            } else {
-                self.palette.muted
-            },
+            self.palette.primary,
             Some(Action::ToggleFullscreen),
         )
+    }
+
+    /// YouTube's bar: a thin white track at 20 %, the played part in white, and a knob
+    /// that grows out of it while the pointer is on the rail.
+    pub(crate) fn bar(
+        &self,
+        rail: LogicalRect,
+        fraction: f32,
+        thickness: f32,
+        knob: f32,
+    ) -> Result<(), String> {
+        let center = (rail.top + rail.bottom) / 2.0;
+        let track = rect(
+            rail.left,
+            center - thickness / 2.0,
+            rail.right,
+            center + thickness / 2.0,
+        );
+        self.fill_alpha(track, 0xffffff, 0.2, thickness / 2.0)?;
+        let x = rail.left + (rail.right - rail.left) * fraction.clamp(0.0, 1.0);
+        if x > track.left {
+            self.fill(
+                rect(track.left, track.top, x, track.bottom),
+                0xffffff,
+                thickness / 2.0,
+            )?;
+        }
+        let radius = 6.5 * knob.clamp(0.0, 1.0);
+        if radius > 0.5 {
+            self.fill(
+                rect(x - radius, center - radius, x + radius, center + radius),
+                0xffffff,
+                radius,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The level slides out of the sound door while the pointer rests on either, as
+    /// on YouTube, and stays while it is dragged.
+    fn volume_slider(&mut self, model: &UiModel, open: LogicalRect) -> Result<(), String> {
+        let volume = Action::DragPlayerVolume;
+        let wanted = self.held.as_ref() == Some(&volume)
+            || self.is_hovered(&Action::ToggleMute)
+            || self.is_hovered(&volume);
+        let now = Instant::now();
+        let reduced = self.reduced_motion;
+        let motion = self.volume_motion.get_or_insert_with(|| {
+            rewa_shell::motion::Motion::with_curve(0.0, rewa_shell::motion::Curve::Glide)
+        });
+        motion.retarget(if wanted { 1.0 } else { 0.0 }, now, reduced);
+        let opening = motion.value(now).clamp(0.0, 1.0);
+        self.navigation_was_moving |= motion.active(now);
+        if opening < 0.02 {
+            return Ok(());
+        }
+        let rail = rect(
+            open.left,
+            open.top,
+            open.left + (open.right - open.left) * opening,
+            open.bottom,
+        );
+        self.bar(
+            rail,
+            f32::from(model.player_volume_percent) / 100.0,
+            3.0,
+            0.85,
+        )?;
+        self.hits.push(HitRegion {
+            rect: rect(
+                rail.left - 8.0,
+                rail.top - 14.0,
+                rail.right + 8.0,
+                rail.bottom + 14.0,
+            ),
+            action: volume,
+        });
+        Ok(())
     }
 }

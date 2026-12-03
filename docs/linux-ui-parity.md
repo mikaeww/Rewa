@@ -26,6 +26,7 @@ the look is made in `renderer.rs` and then in the module of the same name under
 | --- | --- |
 | Segoe UI Variable | the desktop font from `gtk-font-name` |
 | Media Foundation player in a child window | `gtk::MediaFile` (GStreamer) drawn into the same surface |
+| Controls strip as a layered popup with per-pixel alpha over the video | a clear `Surface` overlay widget, placed over the picture's foot with margins |
 | Shell thumbnails and durations | `rewa_core::clips::build_preview` (ffmpeg, ffprobe) on a worker |
 | Named pipe to `rewad.exe` | Unix socket to `rewad`, started with `systemctl --user` |
 | Registered hotkey | Hyprland bind through `rewa_core::shortcuts`; other desktops get the `rewactl save` command to bind |
@@ -37,8 +38,9 @@ the look is made in `renderer.rs` and then in the module of the same name under
 ## Checking
 
 - `cargo test --workspace` and `cargo clippy -p rewa-ui -p rewa-shell --all-targets -- -D warnings`.
-- `rewa-ui --render OUT.png [clips|collections|general|recording|audio|storage|about] [dark|light|cafe|pink|candy] [folded] [capture] [filters] [english] [WxH]`
-  paints one page into a PNG without a window. Under Hyprland run it as
+- `rewa-ui --render OUT.png [clips|collections|player|editor|general|recording|audio|storage|about] [dark|light|cafe|pink|candy] [capture] [filters] [english] [WxH]`
+  paints one page into a PNG without a window; `player` opens the first clip with the
+  controls strip and its level slider shown open, `editor` trims it with a sample range. Under Hyprland run it as
   `env -u WAYLAND_DISPLAY GDK_BACKEND=x11 xvfb-run -a rewa-ui --render …`, otherwise
   GTK would connect to the session.
 - Interactive checks run the real binary in its own Xvfb server with
@@ -49,4 +51,3 @@ the look is made in `renderer.rs` and then in the module of the same name under
 
 - The Linux window has no accessibility tree; like the Windows renderer it draws
   everything itself.
-- As on Windows, playback has no volume slider; fullscreen has a mute door.

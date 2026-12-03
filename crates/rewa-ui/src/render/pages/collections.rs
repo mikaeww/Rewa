@@ -171,7 +171,7 @@ impl Renderer {
             let overflow = (layout.height - viewport_height).max(0.0);
             let scroll = model.library_scroll.clamp(0.0, overflow);
             self.push_clip(area)?;
-            let painted = self.render_clip_sections(model, &groups, &layout, area, scroll, today);
+            let painted = self.render_clip_sections(model, &groups, &layout, area, scroll);
             self.pop_clip();
             painted?;
             if overflow > 0.0 {

@@ -11,7 +11,6 @@ impl Renderer {
         layout: &LibraryLayout,
         area: LogicalRect,
         scroll: f32,
-        today: crate::clock::Civil,
     ) -> Result<(), String> {
         for (section, group) in groups.iter().enumerate() {
             let header_top = area.top + layout.sections[section] - scroll;
@@ -20,31 +19,28 @@ impl Renderer {
                 break;
             }
             if layout.header > 0.0 && header_top + layout.header > area.top {
+                // the day reads like a journal entry, larger than a section caption
                 self.text(
                     &group.label,
-                    rect(area.left, header_top, area.left + 300.0, header_top + 26.0),
-                    &self.section.clone(),
+                    rect(area.left, header_top, area.left + 400.0, header_top + 28.0),
+                    &self.heading.clone(),
                     self.palette.primary,
                 )?;
             }
             for (position, index) in group.indices.iter().copied().enumerate() {
-                let row = position / layout.columns;
-                let column = position % layout.columns;
+                let (row, column, span) = clip_cell(layout, section, position);
                 let card_top = rows_top + row as f32 * layout.row_pitch;
                 if card_top > area.bottom {
                     break;
                 }
-                if card_top + layout.card_height < area.top {
+                let height = layout.card_height + (span - 1) as f32 * layout.row_pitch;
+                if card_top + height < area.top {
                     continue;
                 }
                 let card_left = area.left + column as f32 * (layout.card_width + layout.gap);
-                let card = rect(
-                    card_left,
-                    card_top,
-                    card_left + layout.card_width,
-                    card_top + layout.card_height,
-                );
-                self.clip_card(model, index, card, area, today)?;
+                let width = layout.card_width * span as f32 + layout.gap * (span - 1) as f32;
+                let card = rect(card_left, card_top, card_left + width, card_top + height);
+                self.clip_card(model, index, card, area)?;
             }
         }
         Ok(())
@@ -56,7 +52,6 @@ impl Renderer {
         index: usize,
         card: LogicalRect,
         viewport: LogicalRect,
-        today: crate::clock::Civil,
     ) -> Result<(), String> {
         let Some(clip) = model.clips.get(index) else {
             return Ok(());
@@ -84,12 +79,7 @@ impl Renderer {
             card.left,
             card.top,
             card.right,
-            card.bottom
-                - if compact {
-                    COMPACT_META_HEIGHT
-                } else {
-                    CLIP_META_HEIGHT
-                },
+            card.bottom - if compact { COMPACT_META_HEIGHT } else { 0.0 },
         );
         let preview = resting;
         if selected {
@@ -204,17 +194,51 @@ impl Renderer {
             )?;
         }
 
-        let text_top = resting.bottom + if compact { 6.0 } else { 9.0 };
-        let title_format = if compact {
-            self.caption.clone()
-        } else {
-            self.strong.clone()
-        };
+        if !compact {
+            // title and time live on the picture, no caption line under the card
+            let label = format!(
+                "{} · {}",
+                clip.title,
+                crate::clock::time_label(crate::clock::local(clip.modified))
+            );
+            let room = (preview.right - preview.left - 96.0).max(40.0);
+            let label_width = (self.measure(&label, &self.small_center) + 12.0).min(room);
+            let badge = rect(
+                preview.left + 8.0,
+                preview.bottom - 26.0,
+                preview.left + 8.0 + label_width,
+                preview.bottom - 8.0,
+            );
+            self.fill_alpha(badge, 0x000000, 0.55, 5.0)?;
+            self.text(
+                &self.shorten(&label, &self.small_center, label_width - 12.0),
+                badge,
+                &self.small_center.clone(),
+                0xffffff,
+            )?;
+            if hovered && !model.selection_mode {
+                self.overlay_button(
+                    rect(
+                        preview.left + 8.0,
+                        preview.top + 8.0,
+                        preview.left + 34.0,
+                        preview.top + 34.0,
+                    ),
+                    Glyph::More,
+                    menu,
+                    viewport,
+                )?;
+            }
+            return Ok(());
+        }
+
+        let text_top = resting.bottom + 6.0;
+        let title_format = self.caption.clone();
         let more = rect(
             card.right - 24.0,
             text_top - 2.0,
             card.right,
-            text_top + if compact { 18.0 } else { 22.0 },
+            text_top + 18.0,
         );
         let show_more = hovered && !model.selection_mode;
         let title_right = if show_more {
@@ -224,36 +248,10 @@ impl Renderer {
         };
         self.text(
             &self.shorten(&clip.title, &title_format, title_right - card.left),
-            rect(
-                card.left + 1.0,
-                text_top,
-                title_right,
-                text_top + if compact { 16.0 } else { 19.0 },
-            ),
+            rect(card.left + 1.0, text_top, title_right, text_top + 16.0),
             &title_format,
             self.palette.primary,
         )?;
-        if !compact {
-            self.text(
-                &format!(
-                    "{}  ·  {}",
-                    crate::clock::stamp_label(
-                        crate::clock::local(clip.modified),
-                        today,
-                        self.strings
-                    ),
-                    format_bytes(clip.size_bytes)
-                ),
-                rect(
-                    card.left + 1.0,
-                    text_top + 19.0,
-                    card.right,
-                    text_top + 37.0,
-                ),
-                &self.small.clone(),
-                self.palette.muted,
-            )?;
-        }
         if show_more {
             if self.is_hovered(&menu) {
                 self.tint(more, 0.08, RADIUS_SMALL)?;
@@ -362,6 +360,8 @@ pub(crate) struct LibraryLayout {
     pub(crate) gap: f32,
     /// Room for a day heading above each section; none in the compact grid.
     pub(crate) header: f32,
+    /// The newest clip fills a 2 × 2 block at the top of the first section.
+    pub(crate) hero: bool,
     pub(crate) card_width: f32,
     pub(crate) card_height: f32,
     pub(crate) row_pitch: f32,
@@ -371,15 +371,35 @@ pub(crate) struct LibraryLayout {
 
 pub(crate) fn clip_columns(width: f32) -> usize {
     if width >= 1_460.0 {
-        5
-    } else if width >= 1_080.0 {
         4
-    } else if width >= 700.0 {
+    } else if width >= 980.0 {
         3
-    } else if width >= 480.0 {
+    } else if width >= 600.0 {
         2
     } else {
         1
+    }
+}
+
+/// Where a clip sits in its section as (row, column, columns spanned): the newest
+/// fills a 2 × 2 block, the next ones the cells beside it, the rest the rows below.
+fn clip_cell(layout: &LibraryLayout, section: usize, position: usize) -> (usize, usize, usize) {
+    if !layout.hero || section != 0 {
+        return (position / layout.columns, position % layout.columns, 1);
+    }
+    let beside_columns = layout.columns - 2;
+    let beside = beside_columns * 2;
+    if position == 0 {
+        (0, 0, 2)
+    } else if position <= beside {
+        (
+            (position - 1) / beside_columns,
+            2 + (position - 1) % beside_columns,
+            1,
+        )
+    } else {
+        let rest = position - 1 - beside;
+        (2 + rest / layout.columns, rest % layout.columns, 1)
     }
 }
 
@@ -389,13 +409,9 @@ pub(crate) fn compact_columns(width: f32) -> usize {
 }
 
 pub(crate) fn library_layout(counts: &[usize], width: f32, view: LibraryView) -> LibraryLayout {
+    // the grid writes title and time onto the picture, only compact cards keep a caption
     let (columns, gap, meta, header) = match view {
-        LibraryView::Grid => (
-            clip_columns(width),
-            CLIP_GAP,
-            CLIP_META_HEIGHT,
-            CLIP_SECTION_HEADER,
-        ),
+        LibraryView::Grid => (clip_columns(width), CLIP_GAP, 0.0, CLIP_SECTION_HEADER),
         LibraryView::Compact => (
             compact_columns(width),
             COMPACT_GAP,
@@ -403,20 +419,28 @@ pub(crate) fn library_layout(counts: &[usize], width: f32, view: LibraryView) ->
             0.0,
         ),
     };
+    let hero = view == LibraryView::Grid && columns >= 3;
     let card_width = ((width - gap * (columns - 1) as f32) / columns as f32).max(120.0);
     let card_height = (card_width * 9.0 / 16.0).round() + meta;
     let row_pitch = card_height + gap;
     let mut sections = Vec::with_capacity(counts.len());
     let mut offset = 0.0;
-    for count in counts {
+    for (section, count) in counts.iter().enumerate() {
         sections.push(offset);
-        let rows = count.div_ceil(columns).max(1);
+        let rows = if hero && section == 0 {
+            // the hero takes two rows; the clips beside it fill the rest of those rows
+            let beside = (columns - 2) * 2;
+            2 + count.saturating_sub(1 + beside).div_ceil(columns)
+        } else {
+            count.div_ceil(columns).max(1)
+        };
         offset += header + (rows - 1) as f32 * row_pitch + card_height + CLIP_GROUP_GAP;
     }
     LibraryLayout {
         columns,
         gap,
         header,
+        hero,
         card_width,
         card_height,
         row_pitch,
@@ -441,7 +465,7 @@ pub(crate) fn clips_overflow(model: &UiModel, width: f32, height: f32) -> f32 {
         .iter()
         .map(|group| group.indices.len())
         .collect::<Vec<_>>();
-    let mut left = sidebar_width(model.sidebar_collapsed) + CONTENT_PADDING;
+    let mut left = SIDEBAR_WIDTH + CONTENT_PADDING;
     let mut top = content_top() + LIBRARY_BODY_OFFSET;
     if collections {
         left = folder_area_left(model, left);
@@ -455,4 +479,22 @@ pub(crate) fn clips_overflow(model: &UiModel, width: f32, height: f32) -> f32 {
         bottom -= 60.0;
     }
     (layout.height - (bottom - top).max(0.0)).max(0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LibraryView, clip_cell, library_layout};
+
+    #[test]
+    fn the_newest_clip_takes_a_block_and_the_rest_follow_in_rows() {
+        let layout = library_layout(&[12, 8], 1_200.0, LibraryView::Grid);
+        assert_eq!(layout.columns, 3);
+        assert!(layout.hero);
+        assert_eq!(clip_cell(&layout, 0, 0), (0, 0, 2));
+        assert_eq!(clip_cell(&layout, 0, 1), (0, 2, 1));
+        assert_eq!(clip_cell(&layout, 0, 2), (1, 2, 1));
+        assert_eq!(clip_cell(&layout, 0, 3), (2, 0, 1));
+        assert_eq!(clip_cell(&layout, 0, 7), (3, 1, 1));
+        assert_eq!(clip_cell(&layout, 1, 4), (1, 1, 1));
+    }
 }

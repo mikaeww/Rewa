@@ -180,7 +180,7 @@ pub fn delete_collection(
     remove_empty_tree(&collection)
 }
 
-pub(crate) fn unique_destination(directory: &Path, file_name: &std::ffi::OsStr) -> PathBuf {
+pub fn unique_destination(directory: &Path, file_name: &std::ffi::OsStr) -> PathBuf {
     let original = directory.join(file_name);
     if !original.exists() {
         return original;
@@ -304,7 +304,7 @@ pub fn build_preview(clip: &Clip, thumbnail_directory: &Path) -> ClipPreview {
         .args(["-nostdin", "-loglevel", "error", "-y", "-ss", "00:00:01"])
         .arg("-i")
         .arg(&clip.path)
-        .args(["-frames:v", "1", "-vf", "scale=640:-2", "-q:v", "4"])
+        .args(["-frames:v", "1", "-vf", PREVIEW_SCALE, "-q:v", "3"])
         .arg(&thumbnail)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -318,11 +318,16 @@ pub fn build_preview(clip: &Clip, thumbnail_directory: &Path) -> ClipPreview {
     }
 }
 
+/// Wide enough for the library's hero block; the scale is part of the cache key, so a
+/// change here leaves the old, smaller pictures behind and renders fresh ones.
+const PREVIEW_SCALE: &str = "scale=1280:-2";
+
 pub fn thumbnail_path(clip: &Clip, thumbnail_directory: &Path) -> PathBuf {
     let mut hasher = DefaultHasher::new();
     clip.path.hash(&mut hasher);
     clip.size_bytes.hash(&mut hasher);
     clip.modified.hash(&mut hasher);
+    PREVIEW_SCALE.hash(&mut hasher);
     thumbnail_directory.join(format!("{:016x}.jpg", hasher.finish()))
 }
 

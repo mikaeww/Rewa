@@ -58,6 +58,40 @@ struct Daemon {
 }
 
 #[cfg(target_os = "linux")]
+/// gpu-screen-recorder names a saved file by the clock; the library counts clips up
+/// like the Windows recorder does, so the file takes the next "Clip N" on arrival.
+fn adopt_clip_name(path: PathBuf, paths: &AppPaths) -> PathBuf {
+    let Some(directory) = path.parent() else {
+        return path;
+    };
+    let counter = paths.config_dir.join("clip-counter");
+    let stem = match rewa_core::clips::next_clip_name(&counter, directory) {
+        Ok(stem) => stem,
+        Err(error) => {
+            eprintln!("rewad: clip counter unavailable, keeping the recorder's name: {error}");
+            return path;
+        }
+    };
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("mp4");
+    let target = rewa_core::clips::unique_destination(
+        directory,
+        std::ffi::OsStr::new(&format!("{stem}.{extension}")),
+    );
+    match fs::rename(&path, &target) {
+        Ok(()) => target,
+        Err(error) => {
+            eprintln!(
+                "rewad: cannot rename the saved clip, keeping {}: {error}",
+                path.display()
+            );
+            path
+        }
+    }
+}
+
 fn main() -> ExitCode {
     if let Err(error) = run() {
         eprintln!("rewad: {error}");
@@ -265,7 +299,9 @@ impl Daemon {
             };
         };
         match recorder.save() {
-            Ok(path) => Response::Saved { path },
+            Ok(path) => Response::Saved {
+                path: adopt_clip_name(path, &self.paths),
+            },
             Err(error) => {
                 let message = error.to_string();
                 self.fail(message.clone());

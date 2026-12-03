@@ -220,13 +220,29 @@ fn window_key(app: &mut App, key: gdk::Key, control: bool) -> bool {
             super::actions::handle_action(app, Action::Search);
         }
         gdk::Key::space => {
-            if app.model.prompt.is_none()
-                && matches!(app.model.page, Page::Player | Page::Editor)
-                && let Err(error) = app.player.toggle()
-            {
-                app.model.notice = Some(error);
+            if app.model.prompt.is_none() && matches!(app.model.page, Page::Player | Page::Editor) {
+                if let Err(error) = app.player.toggle() {
+                    app.model.notice = Some(error);
+                }
+                media::reveal_controls(app);
             }
             app.redraw();
+        }
+        // up and down step the level, as on YouTube
+        gdk::Key::Up | gdk::Key::Down => {
+            if app.model.prompt.is_some() || app.model.page != Page::Player {
+                return false;
+            }
+            let level = app.model.stepped_player_volume(key == gdk::Key::Up);
+            media::set_player_volume(app, level);
+            media::reveal_controls(app);
+        }
+        gdk::Key::m | gdk::Key::M => {
+            if app.model.prompt.is_some() || app.model.page != Page::Player {
+                return false;
+            }
+            media::toggle_player_mute(app);
+            media::reveal_controls(app);
         }
         gdk::Key::F5 => super::actions::handle_action(app, Action::Refresh),
         gdk::Key::F11 => {
