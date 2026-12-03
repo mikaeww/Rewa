@@ -275,9 +275,11 @@ enum Glyph {
     ChevronRight,
     Fullscreen,
     Close,
+    /// The window buttons share one 10 px span, as Windows draws its caption glyphs.
     Minimize,
     Maximize,
     Restore,
+    WindowClose,
     Sidebar,
     Check,
     Record,
@@ -1544,7 +1546,7 @@ impl Renderer {
                 },
                 Action::ToggleMaximizeWindow,
             ),
-            (Glyph::Close, Action::CloseWindow),
+            (Glyph::WindowClose, Action::CloseWindow),
         ];
         for (slot, (glyph, action)) in buttons.iter().enumerate() {
             let right = width - TITLE_BUTTON_WIDTH * (2 - slot) as f32;
@@ -1559,15 +1561,16 @@ impl Renderer {
                 self.tint(area, 0.08, 0.0)?;
                 ink = self.palette.primary;
             }
+            // a 24 px box draws the 10-unit shapes at 10 px, Windows' caption glyph size
             let center_x = (area.left + area.right) / 2.0;
             let center_y = self.title_bar / 2.0;
             self.glyph(
                 *glyph,
                 rect(
-                    center_x - 10.0,
-                    center_y - 10.0,
-                    center_x + 10.0,
-                    center_y + 10.0,
+                    center_x - 12.0,
+                    center_y - 12.0,
+                    center_x + 12.0,
+                    center_y + 12.0,
                 ),
                 ink,
             )?;
@@ -5657,23 +5660,27 @@ impl Renderer {
                 path(&[(16.2, 7.8), (7.8, 16.2)], false)?;
             }
             Glyph::Minimize => {
-                path(&[(5.0, 12.0), (19.0, 12.0)], false)?;
+                path(&[(7.0, 12.0), (17.0, 12.0)], false)?;
             }
             Glyph::Maximize => {
-                rounded(5.0, 5.0, 19.0, 19.0, 1.2)?;
+                rounded(7.0, 7.0, 17.0, 17.0, 1.0)?;
             }
             Glyph::Restore => {
-                rounded(5.0, 8.4, 15.6, 19.0, 1.2)?;
+                rounded(7.0, 9.0, 15.0, 17.0, 1.0)?;
                 path(
                     &[
-                        (8.4, 8.4),
-                        (8.4, 5.0),
-                        (19.0, 5.0),
-                        (19.0, 15.6),
-                        (15.6, 15.6),
+                        (9.0, 9.0),
+                        (9.0, 7.0),
+                        (17.0, 7.0),
+                        (17.0, 15.0),
+                        (15.0, 15.0),
                     ],
                     false,
                 )?;
+            }
+            Glyph::WindowClose => {
+                path(&[(7.0, 7.0), (17.0, 17.0)], false)?;
+                path(&[(17.0, 7.0), (7.0, 17.0)], false)?;
             }
             Glyph::Sidebar => {
                 rounded(3.4, 5.0, 20.6, 19.0, 2.8)?;
