@@ -6,7 +6,7 @@ on:
       version:
         description: Semantic version without the v prefix
         required: true
-        default: 2.3.0
+        default: 2.3.1
         type: string
 
 permissions:
@@ -68,4 +68,4 @@ jobs:
             --repo $env:GITHUB_REPOSITORY `
             --target $env:GITHUB_SHA `
             --title "Rewa $env:RELEASE_VERSION" `
-            --notes "The player controls now live inside the picture, as on YouTube: a thin seek bar, play, a volume slider that opens on hover, arrow keys for the level, and a fullscreen that is only the picture. They hide when the pointer leaves the clip. The sidebar is a fixed icon rail with the Rewa icon on top. The trim editor shows the clip as a film strip with discard, replace original and save as new clip. The clips page reads like a journal with the newest clip large at the top and sharper previews. Playback position no longer stutters."
+            --notes "A switch under Settings, General decides whether the newest clip opens the clips page as a large block or sits in the grid. A dragged playhead now stays where you put it while rewinding. The collections column has even gaps on both sides."
