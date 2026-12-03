@@ -5,8 +5,9 @@ use std::path::Path;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, SIZE, WPARAM};
 use windows::Win32::Media::MediaFoundation::{
     IMFPMediaPlayer, IMFPMediaPlayerCallback, IMFPMediaPlayerCallback_Impl, MFP_EVENT_HEADER,
-    MFP_EVENT_TYPE_MEDIAITEM_SET, MFP_EVENT_TYPE_PLAYBACK_ENDED, MFP_MEDIAPLAYER_STATE_PLAYING,
-    MFP_OPTION_NONE, MFP_POSITIONTYPE_100NS, MFPCreateMediaPlayer, MFVideoARMode_PreservePicture,
+    MFP_EVENT_TYPE_MEDIAITEM_SET, MFP_EVENT_TYPE_PLAYBACK_ENDED, MFP_EVENT_TYPE_POSITION_SET,
+    MFP_MEDIAPLAYER_STATE_PLAYING, MFP_OPTION_NONE, MFP_POSITIONTYPE_100NS, MFPCreateMediaPlayer,
+    MFVideoARMode_PreservePicture,
 };
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 use windows::core::{PCWSTR, implement};
@@ -58,6 +59,11 @@ pub struct Player {
     queued: Option<Vec<u16>>,
     should_play: Cell<bool>,
     volume: Cell<f32>,
+    /// Where the playhead is headed while MFPlay still works on the seek; it reports
+    /// the old position until then, and a second seek would queue behind the first.
+    seek_target: Cell<Option<f64>>,
+    /// The latest request, held back until the running seek lands.
+    seek_waiting: Cell<Option<f64>>,
 }
 
 impl Player {
@@ -90,12 +96,16 @@ impl Player {
             queued: None,
             should_play: Cell::new(false),
             volume: Cell::new(1.0),
+            seek_target: Cell::new(None),
+            seek_waiting: Cell::new(None),
         })
     }
 
     pub fn open(&mut self, path: &Path) -> Result<(), String> {
         self.ready = false;
         self.loaded = true;
+        self.seek_target.set(None);
+        self.seek_waiting.set(None);
         self.load_error = None;
         self.should_play.set(true);
         let path = path
@@ -190,6 +200,8 @@ impl Player {
     pub fn close(&mut self) {
         self.should_play.set(false);
         self.queued = None;
+        self.seek_target.set(None);
+        self.seek_waiting.set(None);
         if !self.loaded {
             return;
         }
@@ -213,6 +225,13 @@ impl Player {
                 // the page closed while the clip was loading; it must not start playing hidden
                 let _ = unsafe { self.media.ClearMediaItem() };
                 return Ok(());
+            }
+        }
+        if event_type == MFP_EVENT_TYPE_POSITION_SET.0 {
+            // the seek landed or failed; the newest request that waited goes out now
+            match self.seek_waiting.take().filter(|_| result >= 0) {
+                Some(fraction) => self.start_seek(fraction)?,
+                None => self.seek_target.set(None),
             }
         }
         if result < 0 {
@@ -241,8 +260,10 @@ impl Player {
         }
         let playing = unsafe { self.media.GetState() }
             .is_ok_and(|state| state == MFP_MEDIAPLAYER_STATE_PLAYING);
-        let position_seconds =
-            time_value(unsafe { self.media.GetPosition(&MFP_POSITIONTYPE_100NS) });
+        // until a seek lands, MFPlay still reports the frame it left
+        let position_seconds = self.seek_target.get().unwrap_or_else(|| {
+            time_value(unsafe { self.media.GetPosition(&MFP_POSITIONTYPE_100NS) })
+        });
         let duration_seconds =
             time_value(unsafe { self.media.GetDuration(&MFP_POSITIONTYPE_100NS) });
         let mut video_size = SIZE::default();
@@ -291,11 +312,24 @@ impl Player {
         if !self.ready {
             return Ok(());
         }
+        if self.seek_target.get().is_some() {
+            // a drag asks faster than MFPlay seeks; only the newest request matters
+            self.seek_waiting.set(Some(fraction));
+            return Ok(());
+        }
+        self.start_seek(fraction)
+    }
+
+    fn start_seek(&self, fraction: f64) -> Result<(), String> {
         let duration = time_value(unsafe { self.media.GetDuration(&MFP_POSITIONTYPE_100NS) });
-        let position = (duration * fraction.clamp(0.0, 1.0) * 10_000_000.0).round() as i64;
+        let seconds = duration * fraction.clamp(0.0, 1.0);
+        let position = (seconds * 10_000_000.0).round() as i64;
         let value = windows::Win32::System::Com::StructuredStorage::PROPVARIANT::from(position);
-        unsafe { self.media.SetPosition(&MFP_POSITIONTYPE_100NS, &value) }
-            .map_err(|error| error.to_string())
+        self.seek_target.set(Some(seconds));
+        unsafe { self.media.SetPosition(&MFP_POSITIONTYPE_100NS, &value) }.map_err(|error| {
+            self.seek_target.set(None);
+            error.to_string()
+        })
     }
 
     pub fn set_volume(&self, percent: u8) -> Result<(), String> {
