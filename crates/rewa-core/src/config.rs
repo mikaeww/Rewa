@@ -30,6 +30,17 @@ pub struct AppearanceConfig {
     /// Width the collections column was dragged to; none keeps the default.
     pub folder_width: Option<u16>,
     pub folders_collapsed: bool,
+    /// Whether the clips page opens on the newest clip as a large block.
+    pub latest_clip: LatestClip,
+}
+
+/// How the clips page shows the newest clip.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum LatestClip {
+    #[default]
+    Large,
+    Normal,
 }
 
 /// How the clips page lays out its clips; remembered across starts.

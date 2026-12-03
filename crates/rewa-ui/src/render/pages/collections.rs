@@ -165,7 +165,7 @@ impl Renderer {
             let layout = library_layout(
                 &counts,
                 area.right - area.left - CLIP_SCROLL_RESERVE,
-                model.config.appearance.library_view,
+                &model.config.appearance,
             );
             let viewport_height = (area.bottom - area.top).max(0.0);
             let overflow = (layout.height - viewport_height).max(0.0);

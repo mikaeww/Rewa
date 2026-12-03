@@ -408,8 +408,13 @@ pub(crate) fn compact_columns(width: f32) -> usize {
     ((width + COMPACT_GAP) / (COMPACT_CARD_WIDTH + COMPACT_GAP)).clamp(2.0, 10.0) as usize
 }
 
-pub(crate) fn library_layout(counts: &[usize], width: f32, view: LibraryView) -> LibraryLayout {
+pub(crate) fn library_layout(
+    counts: &[usize],
+    width: f32,
+    appearance: &AppearanceConfig,
+) -> LibraryLayout {
     // the grid writes title and time onto the picture, only compact cards keep a caption
+    let view = appearance.library_view;
     let (columns, gap, meta, header) = match view {
         LibraryView::Grid => (clip_columns(width), CLIP_GAP, 0.0, CLIP_SECTION_HEADER),
         LibraryView::Compact => (
@@ -419,7 +424,8 @@ pub(crate) fn library_layout(counts: &[usize], width: f32, view: LibraryView) ->
             0.0,
         ),
     };
-    let hero = view == LibraryView::Grid && columns >= 3;
+    let hero =
+        view == LibraryView::Grid && columns >= 3 && appearance.latest_clip == LatestClip::Large;
     let card_width = ((width - gap * (columns - 1) as f32) / columns as f32).max(120.0);
     let card_height = (card_width * 9.0 / 16.0).round() + meta;
     let row_pitch = card_height + gap;
@@ -472,7 +478,7 @@ pub(crate) fn clips_overflow(model: &UiModel, width: f32, height: f32) -> f32 {
         top = content_top() + LIBRARY_BODY_OFFSET + 34.0;
     }
     let area_width = width - CONTENT_PADDING - left - CLIP_SCROLL_RESERVE;
-    let layout = library_layout(&counts, area_width, model.config.appearance.library_view);
+    let layout = library_layout(&counts, area_width, &model.config.appearance);
     let selecting = model.selection_mode && !model.selected_clips.is_empty();
     let mut bottom = content_bottom(height, true);
     if selecting {
@@ -483,11 +489,15 @@ pub(crate) fn clips_overflow(model: &UiModel, width: f32, height: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{LibraryView, clip_cell, library_layout};
+    use super::{AppearanceConfig, LatestClip, LibraryView, clip_cell, library_layout};
 
     #[test]
     fn the_newest_clip_takes_a_block_and_the_rest_follow_in_rows() {
-        let layout = library_layout(&[12, 8], 1_200.0, LibraryView::Grid);
+        let grid = AppearanceConfig {
+            library_view: LibraryView::Grid,
+            ..Default::default()
+        };
+        let layout = library_layout(&[12, 8], 1_200.0, &grid);
         assert_eq!(layout.columns, 3);
         assert!(layout.hero);
         assert_eq!(clip_cell(&layout, 0, 0), (0, 0, 2));
@@ -496,5 +506,16 @@ mod tests {
         assert_eq!(clip_cell(&layout, 0, 3), (2, 0, 1));
         assert_eq!(clip_cell(&layout, 0, 7), (3, 1, 1));
         assert_eq!(clip_cell(&layout, 1, 4), (1, 1, 1));
+
+        let plain = library_layout(
+            &[12],
+            1_200.0,
+            &AppearanceConfig {
+                latest_clip: LatestClip::Normal,
+                ..grid
+            },
+        );
+        assert!(!plain.hero);
+        assert_eq!(clip_cell(&plain, 0, 0), (0, 0, 1));
     }
 }

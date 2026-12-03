@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gtk::{gdk, pango};
-use rewa_core::config::{HoverStyle, Language, LibraryView, Theme};
+use rewa_core::config::{AppearanceConfig, HoverStyle, Language, LatestClip, LibraryView, Theme};
 
 use crate::model::{
     Action, ClipGroup, ClipTab, DeleteTarget, Page, SettingsMenuKind, SettingsSection, TextInput,

@@ -104,6 +104,10 @@ pub(crate) fn handle_action(app: &mut App, action: Action) {
             app.model.library_scroll = 0.0;
             menus::persist_appearance(&mut app.model);
         }
+        Action::ToggleLatestClip => {
+            app.model.toggle_latest_clip();
+            menus::persist_appearance(&mut app.model);
+        }
         Action::SetClipTab(tab) => app.model.set_clip_tab(tab),
         Action::ToggleFilterPanel => app.model.filter_panel_open = !app.model.filter_panel_open,
         Action::ToggleCapturePanel => {

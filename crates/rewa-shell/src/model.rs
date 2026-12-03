@@ -3,7 +3,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use rewa_core::clips::{self, Clip, Collection};
-use rewa_core::config::{Config, HoverStrength, HoverStyle, Language, LibraryView, Theme};
+use rewa_core::config::{
+    Config, HoverStrength, HoverStyle, Language, LatestClip, LibraryView, Theme,
+};
 use rewa_core::favorites::Favorites;
 use rewa_core::ipc::DaemonState;
 use rewa_core::paths::AppPaths;
@@ -175,6 +177,7 @@ pub enum Action {
     Back,
     Refresh,
     SetLibraryView(LibraryView),
+    ToggleLatestClip,
     SetClipTab(ClipTab),
     Ignore,
     ToggleFilterPanel,
@@ -1010,6 +1013,20 @@ impl UiModel {
         };
     }
 
+    /// A dragged or clicked playhead; the clock takes over again with the next report.
+    pub fn hold_player_position(&mut self, seconds: f64) {
+        self.player_position_seconds = seconds;
+        self.player_clock = None;
+    }
+
+    pub fn toggle_latest_clip(&mut self) {
+        let appearance = &mut self.config.appearance;
+        appearance.latest_clip = match appearance.latest_clip {
+            LatestClip::Large => LatestClip::Normal,
+            LatestClip::Normal => LatestClip::Large,
+        };
+    }
+
     /// The level after one arrow key press; YouTube steps by five.
     pub fn stepped_player_volume(&self, up: bool) -> u8 {
         let step = if up { 5 } else { -5 };
@@ -1778,6 +1795,18 @@ mod tests {
         model.observe_player_position(0.25, false, start + Duration::from_millis(300));
         model.advance_player_clock(start + Duration::from_secs(5));
         assert!((model.player_position_seconds - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_dragged_playhead_stays_where_it_was_put_until_the_player_reports() {
+        let mut model = model();
+        model.player_playing = true;
+        model.player_duration_seconds = 10.0;
+        let start = Instant::now();
+        model.observe_player_position(8.0, true, start);
+        model.hold_player_position(2.0);
+        model.advance_player_clock(start + Duration::from_secs(1));
+        assert!((model.player_position_seconds - 2.0).abs() < 1e-6);
     }
 
     #[test]

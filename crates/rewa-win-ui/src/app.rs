@@ -1340,6 +1340,10 @@ fn handle_action(window: HWND, state: &mut AppState, action: Action) {
             state.model.library_scroll = 0.0;
             persist_appearance(&mut state.model);
         }
+        Action::ToggleLatestClip => {
+            state.model.toggle_latest_clip();
+            persist_appearance(&mut state.model);
+        }
         Action::SetClipTab(tab) => state.model.set_clip_tab(tab),
         Action::ToggleFilterPanel => {
             state.model.filter_panel_open = !state.model.filter_panel_open;
@@ -2522,7 +2526,8 @@ fn update_controls_drag(state: &mut AppState, x: f32, settle: bool) {
     match state.slider_drag {
         Some(SliderDrag::ControlsSeek) => {
             let fraction = f64::from(fraction(layout.seek));
-            state.model.player_position_seconds = state.model.player_duration_seconds * fraction;
+            let seconds = state.model.player_duration_seconds * fraction;
+            state.model.hold_player_position(seconds);
             let should_seek = settle
                 || state
                     .player_seek
@@ -2585,7 +2590,7 @@ fn seek_editor_preview(state: &mut AppState, position: Duration, settle: bool) {
     if !state.model.player_ready {
         return;
     }
-    state.model.player_position_seconds = position.as_secs_f64();
+    state.model.hold_player_position(position.as_secs_f64());
     if !settle
         && state
             .preview_seek

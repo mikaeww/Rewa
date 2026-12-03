@@ -51,7 +51,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{GUID, Interface, PCWSTR, w};
 use windows_numerics::{Matrix3x2, Vector2};
 
-use rewa_core::config::{HoverStyle, Language, LibraryView, Theme};
+use rewa_core::config::{AppearanceConfig, HoverStyle, Language, LatestClip, LibraryView, Theme};
 
 use crate::model::{
     Action, ClipGroup, ClipTab, DeleteTarget, Page, SettingsMenuKind, SettingsSection, TextInput,
@@ -229,7 +229,7 @@ const FOLDER_COLUMN_WIDTH: f32 = 236.0;
 const FOLDER_SEARCH_HEIGHT: f32 = 34.0;
 pub const FOLDER_COLUMN_MIN: f32 = 180.0;
 pub const FOLDER_COLUMN_MAX: f32 = 420.0;
-const FOLDER_COLUMN_GAP: f32 = 24.0;
+const FOLDER_COLUMN_GAP: f32 = 16.0;
 const FOLDER_ROW_HEIGHT: f32 = 30.0;
 const SETTINGS_RAIL_WIDTH: f32 = 184.0;
 const SETTINGS_LINE_HEIGHT: f32 = 58.0;
@@ -2456,7 +2456,7 @@ impl Renderer {
             let layout = library_layout(
                 &counts,
                 area.right - area.left - CLIP_SCROLL_RESERVE,
-                model.config.appearance.library_view,
+                &model.config.appearance,
             );
             let viewport_height = (area.bottom - area.top).max(0.0);
             let overflow = (layout.height - viewport_height).max(0.0);
@@ -3116,7 +3116,7 @@ impl Renderer {
             let layout = library_layout(
                 &counts,
                 area.right - area.left - CLIP_SCROLL_RESERVE,
-                model.config.appearance.library_view,
+                &model.config.appearance,
             );
             let viewport_height = (area.bottom - area.top).max(0.0);
             let overflow = (layout.height - viewport_height).max(0.0);
@@ -3498,7 +3498,7 @@ impl Renderer {
         let line = |index: usize| settings_line_rect(left, right, top, index);
         match model.settings_section {
             SettingsSection::General => {
-                self.settings_card(line(0), 6)?;
+                self.settings_card(line(0), 7)?;
                 self.settings_line(
                     line(0),
                     0,
@@ -3581,6 +3581,16 @@ impl Renderer {
                     LineControl::Popup(
                         language_label(model.config.appearance.language, self.strings),
                         Action::ChooseLanguage,
+                    ),
+                )?;
+                self.settings_line(
+                    line(6),
+                    6,
+                    self.strings.latest_clip_row,
+                    self.strings.latest_clip_hint,
+                    LineControl::Switch(
+                        model.config.appearance.latest_clip == LatestClip::Large,
+                        Action::ToggleLatestClip,
                     ),
                 )?;
             }
@@ -5907,8 +5917,9 @@ fn compact_columns(width: f32) -> usize {
     ((width + COMPACT_GAP) / (COMPACT_CARD_WIDTH + COMPACT_GAP)).clamp(2.0, 10.0) as usize
 }
 
-fn library_layout(counts: &[usize], width: f32, view: LibraryView) -> LibraryLayout {
+fn library_layout(counts: &[usize], width: f32, appearance: &AppearanceConfig) -> LibraryLayout {
     // the grid writes title and time onto the picture, only compact cards keep a caption
+    let view = appearance.library_view;
     let (columns, gap, meta, header) = match view {
         LibraryView::Grid => (clip_columns(width), CLIP_GAP, 0.0, CLIP_SECTION_HEADER),
         LibraryView::Compact => (
@@ -5918,7 +5929,8 @@ fn library_layout(counts: &[usize], width: f32, view: LibraryView) -> LibraryLay
             0.0,
         ),
     };
-    let hero = view == LibraryView::Grid && columns >= 3;
+    let hero =
+        view == LibraryView::Grid && columns >= 3 && appearance.latest_clip == LatestClip::Large;
     let card_width = ((width - gap * (columns - 1) as f32) / columns as f32).max(120.0);
     let card_height = (card_width * 9.0 / 16.0).round() + meta;
     let row_pitch = card_height + gap;
@@ -6113,7 +6125,7 @@ pub fn clips_overflow(model: &UiModel, width: f32, height: f32) -> f32 {
         top = content_top() + LIBRARY_BODY_OFFSET + 34.0;
     }
     let area_width = width - CONTENT_PADDING - left - CLIP_SCROLL_RESERVE;
-    let layout = library_layout(&counts, area_width, model.config.appearance.library_view);
+    let layout = library_layout(&counts, area_width, &model.config.appearance);
     let selecting = model.selection_mode && !model.selected_clips.is_empty();
     let mut bottom = content_bottom(height, true);
     if selecting {
@@ -6253,11 +6265,11 @@ fn hotkey_capture_label(modifiers: &[String], text: &Strings) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        Action, CLIP_GAP, CLIP_GROUP_GAP, CLIP_SECTION_HEADER, FOLDER_ROW_HEIGHT, FolderEntry,
-        Glyph, LibraryView, PLAYER_CONTROLS_HEIGHT, Page, Palette, STAGE_INSET, Theme, clip_cell,
-        clip_columns, content_bottom, content_top, controls_layout, folder_column_overflow_in,
-        format_bytes, format_storage_limit, hover_blend_amount, library_layout, page_has_chrome,
-        palette_for, rect, settings_gain_percent,
+        Action, AppearanceConfig, CLIP_GAP, CLIP_GROUP_GAP, CLIP_SECTION_HEADER, FOLDER_ROW_HEIGHT,
+        FolderEntry, Glyph, LatestClip, LibraryView, PLAYER_CONTROLS_HEIGHT, Page, Palette,
+        STAGE_INSET, Theme, clip_cell, clip_columns, content_bottom, content_top, controls_layout,
+        folder_column_overflow_in, format_bytes, format_storage_limit, hover_blend_amount,
+        library_layout, page_has_chrome, palette_for, rect, settings_gain_percent,
     };
 
     #[test]
@@ -6380,7 +6392,7 @@ mod tests {
 
     #[test]
     fn day_sections_stack_without_overlapping_their_rows() {
-        let layout = library_layout(&[12, 8], 1_200.0, LibraryView::Grid);
+        let layout = library_layout(&[12, 8], 1_200.0, &grid());
 
         assert_eq!(layout.columns, 3);
         assert!(layout.hero);
@@ -6395,7 +6407,7 @@ mod tests {
         );
 
         // one clip still spans the hero's two rows
-        let single = library_layout(&[1], 1_200.0, LibraryView::Grid);
+        let single = library_layout(&[1], 1_200.0, &grid());
         assert_eq!(single.sections, vec![0.0]);
         assert_eq!(
             single.height,
@@ -6408,12 +6420,37 @@ mod tests {
         assert_eq!(clip_cell(&layout, 0, 3), (2, 0, 1));
         assert_eq!(clip_cell(&layout, 0, 7), (3, 1, 1));
         assert_eq!(clip_cell(&layout, 1, 4), (1, 1, 1));
+
+        let plain = library_layout(
+            &[12],
+            1_200.0,
+            &AppearanceConfig {
+                latest_clip: LatestClip::Normal,
+                ..grid()
+            },
+        );
+        assert!(!plain.hero);
+        assert_eq!(clip_cell(&plain, 0, 0), (0, 0, 1));
+    }
+
+    fn grid() -> AppearanceConfig {
+        AppearanceConfig {
+            library_view: LibraryView::Grid,
+            ..Default::default()
+        }
     }
 
     #[test]
     fn the_compact_view_fits_more_and_smaller_cards() {
-        let normal = library_layout(&[20], 1_200.0, LibraryView::Grid);
-        let compact = library_layout(&[20], 1_200.0, LibraryView::Compact);
+        let normal = library_layout(&[20], 1_200.0, &grid());
+        let compact = library_layout(
+            &[20],
+            1_200.0,
+            &AppearanceConfig {
+                library_view: LibraryView::Compact,
+                ..Default::default()
+            },
+        );
 
         assert!(compact.columns > normal.columns);
         assert!(compact.card_height < normal.card_height);

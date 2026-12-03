@@ -169,7 +169,7 @@ impl Renderer {
         let line = |index: usize| settings_line_rect(left, right, top, index);
         match model.settings_section {
             SettingsSection::General => {
-                self.settings_card(line(0), 6)?;
+                self.settings_card(line(0), 7)?;
                 self.settings_line(
                     line(0),
                     0,
@@ -252,6 +252,16 @@ impl Renderer {
                     LineControl::Popup(
                         language_label(model.config.appearance.language, self.strings),
                         Action::ChooseLanguage,
+                    ),
+                )?;
+                self.settings_line(
+                    line(6),
+                    6,
+                    self.strings.latest_clip_row,
+                    self.strings.latest_clip_hint,
+                    LineControl::Switch(
+                        model.config.appearance.latest_clip == LatestClip::Large,
+                        Action::ToggleLatestClip,
                     ),
                 )?;
             }

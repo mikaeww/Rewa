@@ -85,7 +85,8 @@ pub(super) fn toggle_player_mute(app: &mut App) {
 
 /// Moves the playhead with the pointer at once and the video at most every 50 ms.
 pub(super) fn seek_player(app: &mut App, fraction: f64, settle: bool) {
-    app.model.player_position_seconds = app.model.player_duration_seconds * fraction;
+    let seconds = app.model.player_duration_seconds * fraction;
+    app.model.hold_player_position(seconds);
     let due = settle
         || app
             .player_seek
@@ -139,7 +140,7 @@ pub(super) fn seek_editor_preview(app: &mut App, position: Duration, settle: boo
     if !app.model.player_ready {
         return;
     }
-    app.model.player_position_seconds = position.as_secs_f64();
+    app.model.hold_player_position(position.as_secs_f64());
     if !settle
         && app
             .preview_seek
