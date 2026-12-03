@@ -92,6 +92,7 @@ fn adopt_clip_name(path: PathBuf, paths: &AppPaths) -> PathBuf {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn main() -> ExitCode {
     if let Err(error) = run() {
         eprintln!("rewad: {error}");
