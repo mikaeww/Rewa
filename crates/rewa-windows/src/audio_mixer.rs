@@ -377,6 +377,21 @@ impl PcmStreamConverter {
         )
     }
 
+    pub fn new_desktop(
+        source_rate: u32,
+        source_channels: u16,
+        target_rate: u32,
+        target_channels: u16,
+    ) -> Result<Self, AudioError> {
+        Self::new(
+            source_rate,
+            source_channels,
+            target_rate,
+            target_channels,
+            false,
+        )
+    }
+
     fn new(
         source_rate: u32,
         source_channels: u16,
@@ -792,6 +807,9 @@ fn mapped_sample(
             .sum::<i64>();
         return (sum / i64::from(source_channels)) as i16;
     }
+    if target_channels == 2 && source_channels > 2 {
+        return stereo_downmix_sample(data, frame, source_channels, target_channel);
+    }
     let source_channel = if source_channels == 1 {
         if target_channels <= 2 || target_channel < 2 {
             Some(0)
@@ -806,6 +824,22 @@ fn mapped_sample(
     source_channel.map_or(0, |channel| {
         read_sample(data, frame, source_channels, channel)
     })
+}
+
+// ponytail: assumes the WAVE speaker order FL FR FC LFE BL BR SL SR; read dwChannelMask if quad or 2.1 endpoints show up
+fn stereo_downmix_sample(data: &[u8], frame: u32, source_channels: u16, side: u16) -> i16 {
+    let sum = (0..source_channels)
+        .map(|channel| {
+            let gain = match channel {
+                _ if channel == side => 1.0,
+                2 => std::f64::consts::FRAC_1_SQRT_2,
+                _ if channel >= 4 && channel % 2 == side => std::f64::consts::FRAC_1_SQRT_2,
+                _ => 0.0,
+            };
+            gain * f64::from(read_sample(data, frame, source_channels, channel))
+        })
+        .sum::<f64>();
+    clamp_to_i16(sum.round() as i64)
 }
 
 fn read_sample(data: &[u8], frame: u32, channels: u16, channel: u16) -> i16 {
@@ -991,6 +1025,21 @@ mod tests {
                 .unwrap();
             assert_eq!(samples(&converted), [2_000, -2_000]);
         }
+    }
+
+    #[test]
+    fn desktop_converter_folds_7_1_into_stereo() {
+        let mut converter = PcmStreamConverter::new_desktop(48_000, 8, 48_000, 2).unwrap();
+        let converted = converter
+            .push(chunk(
+                0,
+                8,
+                &[1_000, 2_000, 10_000, 30_000, 100, 200, 1_000, 2_000],
+            ))
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(samples(&converted), [8_849, 10_627]);
     }
 
     #[test]

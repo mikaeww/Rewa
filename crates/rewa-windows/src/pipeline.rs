@@ -387,8 +387,26 @@ impl PipelineAudio {
                         1,
                     )?),
                 )
-            } else {
+            } else if crate::audio_encoder::AudioEncoderSettings::for_capture(
+                format.sample_rate,
+                format.channels,
+            )
+            .is_ok()
+            {
                 (format.sample_rate, format.channels, None)
+            } else {
+                let output_sample_rate =
+                    crate::audio::preferred_microphone_sample_rate(format.sample_rate);
+                (
+                    output_sample_rate,
+                    2,
+                    Some(crate::audio_mixer::PcmStreamConverter::new_desktop(
+                        format.sample_rate,
+                        format.channels,
+                        output_sample_rate,
+                        2,
+                    )?),
+                )
             };
         let settings = crate::audio_encoder::AudioEncoderSettings::for_capture(
             output_sample_rate,
